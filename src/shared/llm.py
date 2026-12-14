@@ -125,6 +125,10 @@ class BioMistralLLM:
                 self.tokenizer.pad_token = self.tokenizer.eos_token
             _CACHED_TOKENIZERS[self.model_id] = self.tokenizer
 
+        if self.model_revision == "unknown":
+            tok_rev = getattr(self.tokenizer, "init_kwargs", {}).get("_commit_hash")
+            self.model_revision = str(tok_rev) if tok_rev else _detect_cached_revision(self.model_id)
+
         # Hardware detection
         self.cuda_available = torch.cuda.is_available()
         self.total_ram_gb = psutil.virtual_memory().total / (1024 ** 3)
@@ -138,7 +142,8 @@ class BioMistralLLM:
         if self.cuda_available:
             self.gpu_name = torch.cuda.get_device_name(0)
             self.vram_total_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-            self.precision = "bfloat16" if torch.cuda.is_bf16_supported() else "float16"
+            major, _ = torch.cuda.get_device_capability(0)
+            self.precision = "bfloat16" if (major >= 8 and torch.cuda.is_bf16_supported()) else "float16"
         else:
             self.gpu_name = "None (CPU)"
             self.vram_total_gb = 0.0
@@ -250,7 +255,7 @@ class BioMistralLLM:
 
         if self.cuda_available and self.quantization == "4bit":
             from transformers import BitsAndBytesConfig
-            compute_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+            compute_dtype = torch.bfloat16 if self.precision == "bfloat16" else torch.float16
             load_kwargs["quantization_config"] = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
@@ -263,7 +268,7 @@ class BioMistralLLM:
             load_kwargs["quantization_config"] = BitsAndBytesConfig(load_in_8bit=True)
             load_kwargs["device_map"] = "auto"
         elif self.cuda_available:
-            torch_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+            torch_dtype = torch.bfloat16 if self.precision == "bfloat16" else torch.float16
             load_kwargs["torch_dtype"] = torch_dtype
             load_kwargs["device_map"] = "auto"
         else:
@@ -272,6 +277,8 @@ class BioMistralLLM:
         self.model = AutoModelForCausalLM.from_pretrained(self.model_id, **load_kwargs)
         if hasattr(self.model, "config") and getattr(self.model.config, "_commit_hash", None):
             self.model_revision = str(self.model.config._commit_hash)
+        elif self.model_revision == "unknown":
+            self.model_revision = _detect_cached_revision(self.model_id)
         if not self.cuda_available:
             self.model.to(self.device)
         self.model.eval()
@@ -354,13 +361,28 @@ class BioMistralLLM:
             return float(torch.cuda.max_memory_allocated() / (1024 ** 2))
         return 0.0
 
+    def _format_prompt(self, prompt: str, system_prompt: Optional[str] = None) -> tuple[str, bool]:
+        """Format prompt using the model's official Mistral [INST]...[/INST] chat template when available."""
+        user_content = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+        if getattr(self.tokenizer, "chat_template", None) and hasattr(self.tokenizer, "apply_chat_template"):
+            try:
+                formatted = self.tokenizer.apply_chat_template(
+                    [{"role": "user", "content": user_content}],
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+                return str(formatted), True
+            except Exception:
+                pass
+        return user_content, False
+
     def generate(self, prompt: str, system_prompt: Optional[str] = None) -> LLMResponse:
         """
         Execute deterministic inference over input prompt.
         Measures wall-clock latency, true BioMistral token counts, retries, and GPU memory usage.
         """
-        full_prompt = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
-        prompt_tokens = self.count_tokens(full_prompt)
+        full_prompt, used_template = self._format_prompt(prompt, system_prompt)
+        prompt_tokens = len(self.tokenizer.encode(full_prompt, add_special_tokens=not used_template))
 
         if self.backend == "hf_endpoint" and self.client is not None and self.model_loaded:
             return self._call_hosted_endpoint(full_prompt)
@@ -374,9 +396,11 @@ class BioMistralLLM:
                     return_tensors="pt",
                     truncation=True,
                     max_length=3840,
+                    add_special_tokens=not used_template,
                 )
                 input_ids = inputs["input_ids"].to(self.model.device)
                 attention_mask = inputs["attention_mask"].to(self.model.device)
+                prompt_tokens = int(input_ids.shape[1])
 
                 with torch.inference_mode():
                     output_ids = self.model.generate(
