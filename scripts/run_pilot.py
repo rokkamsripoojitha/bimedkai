@@ -12,6 +12,7 @@ from src.shared.knowledge_graph import BiomedicalKnowledgeGraph
 from src.shared.datasets import BiomedicalDatasetLoader
 from src.evaluation.runner import ExperimentRunner
 from src.evaluation.pilot import PilotEvaluator
+from src.utils.checkpointing import CheckpointManager
 from src.shared.logging_utils import setup_logger
 
 logger = setup_logger("biomedkai.run_pilot")
@@ -55,11 +56,17 @@ def main():
     kg = BiomedicalKnowledgeGraph("data/graph/biomed_kg.json")
     dataset_loader = BiomedicalDatasetLoader()
 
+    checkpoint_manager = CheckpointManager(
+        raw_results_dir="results/pilot",
+        test_only_results_dir="results/test_only/pilot",
+    )
+
     runner = ExperimentRunner(
         llm=llm,
         embedder=embedder,
         vector_store=vstore,
         knowledge_graph=kg,
+        checkpoint_manager=checkpoint_manager,
     )
 
     output_csv = "results/tables/pilot_summary.csv" if llm.is_genuine_inference else "results/test_only/tables/pilot_summary.csv"
