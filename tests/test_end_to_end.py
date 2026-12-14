@@ -1,4 +1,4 @@
-"""End-to-end integration test verifying the full pipeline lifecycle."""
+"""End-to-end integration test verifying the full pipeline lifecycle in isolated test sandbox."""
 
 import os
 import pytest
@@ -7,6 +7,7 @@ from src.shared.llm import BioMistralLLM
 from src.shared.embeddings import BiomedicalEmbedder
 from src.shared.vector_store import BiomedicalVectorStore
 from src.shared.knowledge_graph import BiomedicalKnowledgeGraph
+from src.utils.checkpointing import CheckpointManager
 from src.evaluation.runner import ExperimentRunner
 from src.evaluation.validate_results import validate_results_directory
 from src.evaluation.statistical_analysis import ResearchStatisticalAnalyzer
@@ -15,8 +16,8 @@ from src.evaluation.statistical_analysis import ResearchStatisticalAnalyzer
 class TestEndToEndPipeline:
 
     def test_full_pipeline_flow(self, tmp_path):
-        # 1. Initialize Infrastructure
-        llm = BioMistralLLM(backend="auto")
+        # 1. Initialize Infrastructure with explicit test sandbox directories
+        llm = BioMistralLLM(backend="auto", allow_test_mode=True)
         embedder = BiomedicalEmbedder(device="cpu")
         vstore = BiomedicalVectorStore(
             dimension=768,
@@ -35,7 +36,12 @@ class TestEndToEndPipeline:
         kg.add_relation("bph", "causes", "atrophy", "Obstruction causes atrophy.")
         kg.add_hyperedge("he1", ["bph", "atrophy", "obstruction"], "syndrome", "Evidence.")
 
-        runner = ExperimentRunner(llm, embedder, vstore, kg)
+        raw_test_dir = str(tmp_path / "raw")
+        checkpoint_mgr = CheckpointManager(
+            raw_results_dir=raw_test_dir,
+            test_only_results_dir=raw_test_dir,
+        )
+        runner = ExperimentRunner(llm, embedder, vstore, kg, checkpoint_manager=checkpoint_mgr)
 
         # 2. Execute a run configuration
         test_questions = [
@@ -58,13 +64,13 @@ class TestEndToEndPipeline:
         )
         assert res["total_questions"] >= 1
 
-        # 3. Validation Audit
-        audit = validate_results_directory(raw_dir="results/raw")
+        # 3. Validation Audit on sandboxed raw output
+        audit = validate_results_directory(raw_dir=raw_test_dir)
         assert audit["depth_budget_violations"] == 0
 
-        # 4. Statistical Analysis
+        # 4. Statistical Analysis on sandboxed raw output
         analyzer = ResearchStatisticalAnalyzer(
-            raw_results_dir="results/raw",
+            raw_results_dir=raw_test_dir,
             tables_dir=str(tmp_path / "tables"),
             figures_dir=str(tmp_path / "figures"),
         )

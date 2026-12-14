@@ -34,13 +34,15 @@ sampling:
 
 budget:
   strict_depth_budget: true
+  max_evidence_tokens: 2048
+  max_prompt_tokens: 3840
   max_retrieval_k: 5
   record_per_iteration_state: true
 
 hardware:
   prefer_cuda: true
-  fallback_cpu: true
-  allow_test_mode_on_resource_exhaustion: true
+  fallback_cpu: false                  # In genuine research runs, require CUDA
+  allow_test_mode: false               # Disallow simulated test mode during genuine sweep
 
 paths:
   data_raw: "data/raw"
@@ -50,6 +52,7 @@ paths:
   checkpoints: "checkpoints"
   logs: "logs"
   results_raw: "results/raw"
+  results_test_only_raw: "results/test_only/raw"
   results_processed: "results/processed"
   results_tables: "results/tables"
   results_figures: "results/figures"

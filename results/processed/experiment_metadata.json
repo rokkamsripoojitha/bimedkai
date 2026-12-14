@@ -1,0 +1,24 @@
+{
+  "hardware": {
+    "cpu_cores": 12,
+    "total_ram_gb": 7.69,
+    "cuda_available": false,
+    "process_rss_mb": 820.3
+  },
+  "load_times_sec": {
+    "embedder": 1.537,
+    "faiss": 0.012,
+    "kg": 0.01
+  },
+  "per_op_mean_ms": {
+    "query_embedding_ms": 109.75,
+    "faiss_search_ms": 0.48,
+    "kg_lookup_and_hop2_ms": 0.34
+  },
+  "corpus_fingerprint": "19f1cf10a20a617ec205b0bb5958820e1ee3abe7bf081a0ba68a6e8a5fd4eb96",
+  "corpus_docs": 500,
+  "kg_nodes": 546,
+  "kg_edges": 294,
+  "kg_hyperedges": 60,
+  "biomistral_cpu_blocker": "Genuine BioMistral inference requested (allow_test_mode=False), but CUDA is unavailable and system RAM (7.7 GB) is insufficient for unquantized 7B weights. Please run on a machine with an NVIDIA GPU (>= 8GB VRAM) or install bitsandbytes for 4-bit execution."
+}

@@ -3,6 +3,8 @@
 import re
 from typing import List, Dict, Any, Optional
 
+PROMPT_VERSION = "v2.0_matched_budget"
+
 
 def count_tokens(text: str, tokenizer: Optional[Any] = None) -> int:
     """
@@ -43,6 +45,31 @@ def format_question_pubmedqa(question: str) -> str:
     )
 
 
+def _truncate_text_to_tokens(
+    text: str,
+    max_tokens: int,
+    tokenizer: Optional[Any] = None,
+    marker: str = "",
+) -> str:
+    """Safely truncate text to at most max_tokens using tokenizer if available, else char estimate."""
+    if max_tokens <= 0:
+        return marker.strip()
+    if tokenizer is not None and hasattr(tokenizer, "encode") and hasattr(tokenizer, "decode"):
+        try:
+            token_ids = tokenizer.encode(text, add_special_tokens=False)
+            if len(token_ids) <= max_tokens:
+                return text
+            truncated = tokenizer.decode(token_ids[:max_tokens], skip_special_tokens=True).strip()
+            return f"{truncated} {marker}".strip() if marker else truncated
+        except Exception:
+            pass
+    char_limit = max(0, int(max_tokens * 3.5))
+    if len(text) <= char_limit:
+        return text
+    truncated = text[:char_limit].rstrip()
+    return f"{truncated} {marker}".strip() if marker else truncated
+
+
 def build_evidence_block(
     evidence_items: List[Dict[str, Any]],
     max_tokens: int = 2048,
@@ -81,9 +108,7 @@ def build_evidence_block(
             lines.append(line)
             current_tokens += line_tokens
         else:
-            # Need safe truncation for this item to utilize remaining token budget
             remaining_tokens = max_tokens - current_tokens
-            # Reserve tokens for prefix and truncated marker
             trunc_marker = "... [truncated]"
             marker_tokens = count_tokens(trunc_marker, tokenizer)
             prefix = f"[{source_id}]{score_str} "
@@ -91,25 +116,42 @@ def build_evidence_block(
 
             available_for_text = remaining_tokens - prefix_tokens - marker_tokens
             if available_for_text >= 15:
-                # Safe boundary truncation
-                if tokenizer is not None and hasattr(tokenizer, "encode") and hasattr(tokenizer, "decode"):
-                    try:
-                        token_ids = tokenizer.encode(raw_text, add_special_tokens=False)[:available_for_text]
-                        truncated_body = tokenizer.decode(token_ids, skip_special_tokens=True).strip()
-                        lines.append(f"{prefix}{truncated_body} {trunc_marker}")
-                        current_tokens = max_tokens
-                    except Exception:
-                        char_limit = int(available_for_text * 3.5)
-                        lines.append(f"{prefix}{raw_text[:char_limit]} {trunc_marker}")
-                else:
-                    char_limit = int(available_for_text * 3.5)
-                    lines.append(f"{prefix}{raw_text[:char_limit]} {trunc_marker}")
+                truncated_line = _truncate_text_to_tokens(
+                    raw_text, available_for_text, tokenizer=tokenizer, marker=trunc_marker
+                )
+                lines.append(f"{prefix}{truncated_line}")
+                current_tokens = max_tokens
             break
 
     if not lines:
         return "No specific external evidence retrieved."
 
     return "\n".join(lines)
+
+
+def _prune_section(
+    prompt: str,
+    header: str,
+    max_total_tokens: int,
+    tokenizer: Optional[Any],
+    marker: str,
+) -> str:
+    """Prune a specific markdown section body in prompt until total tokens fit max_total_tokens."""
+    total_tokens = count_tokens(prompt, tokenizer)
+    if total_tokens <= max_total_tokens or header not in prompt:
+        return prompt
+
+    pattern = rf"({re.escape(header)}\n)(.*?)(?=\n### (?:Instructions|Graph Structure|Retrieved Evidence|Prior Reasoning Context)|$)"
+    match = re.search(pattern, prompt, re.DOTALL)
+    if not match:
+        return prompt
+
+    excess = total_tokens - max_total_tokens
+    body = match.group(2)
+    body_tokens = count_tokens(body, tokenizer)
+    allowed_tokens = max(32, body_tokens - excess - 24)
+    pruned = _truncate_text_to_tokens(body, allowed_tokens, tokenizer=tokenizer, marker=marker)
+    return prompt[: match.start(2)] + pruned + prompt[match.end(2) :]
 
 
 def validate_prompt_budget(
@@ -120,36 +162,33 @@ def validate_prompt_budget(
     """
     Context-window safety validator for BioMistral-7B (4096 / 8192 context).
     Verifies that the complete assembled prompt does not exceed max_total_tokens.
-    If exceeded, safely prunes prior reasoning context while strictly protecting
-    the system instructions, question, and final answering format.
+    Prunes Prior Reasoning Context first, then Graph Structure, then Retrieved Evidence,
+    while strictly protecting the question text and final answering instructions.
     """
-    total_tokens = count_tokens(prompt, tokenizer)
-    if total_tokens <= max_total_tokens:
+    if count_tokens(prompt, tokenizer) <= max_total_tokens:
         return prompt
 
-    # Excess tokens detected: safely prune prior reasoning section first
-    if "### Prior Reasoning Context:" in prompt:
-        pattern = r"(### Prior Reasoning Context:\n)(.*?)(?=\n### (?:Instructions|Graph Structure|Retrieved Evidence)|$)"
-        match = re.search(pattern, prompt, re.DOTALL)
-        if match:
-            excess = total_tokens - max_total_tokens
-            reasoning_body = match.group(2)
-            reasoning_tokens = count_tokens(reasoning_body, tokenizer)
-            allowed_tokens = max(50, reasoning_tokens - excess - 20)
-
-            if tokenizer is not None and hasattr(tokenizer, "encode") and hasattr(tokenizer, "decode"):
-                try:
-                    r_ids = tokenizer.encode(reasoning_body, add_special_tokens=False)[:allowed_tokens]
-                    pruned_reasoning = tokenizer.decode(r_ids, skip_special_tokens=True).strip() + "\n... [prior reasoning truncated to protect context window]"
-                except Exception:
-                    char_budget = allowed_tokens * 3
-                    pruned_reasoning = reasoning_body[:char_budget] + "\n... [prior reasoning truncated to protect context window]"
-            else:
-                char_budget = allowed_tokens * 3
-                pruned_reasoning = reasoning_body[:char_budget] + "\n... [prior reasoning truncated to protect context window]"
-
-            prompt = prompt[: match.start(2)] + pruned_reasoning + prompt[match.end(2) :]
-
+    prompt = _prune_section(
+        prompt,
+        "### Prior Reasoning Context:",
+        max_total_tokens,
+        tokenizer,
+        "\n... [prior reasoning truncated to protect context window]",
+    )
+    prompt = _prune_section(
+        prompt,
+        "### Graph Structure & Trace:",
+        max_total_tokens,
+        tokenizer,
+        "\n... [graph context truncated to protect context window]",
+    )
+    prompt = _prune_section(
+        prompt,
+        "### Retrieved Evidence:",
+        max_total_tokens,
+        tokenizer,
+        "\n... [evidence truncated to protect context window]",
+    )
     return prompt
 
 

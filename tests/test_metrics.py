@@ -26,6 +26,8 @@ class TestMetrics:
         assert extract_pubmedqa_answer("Conclusion: Answer: [yes]") == "yes"
         assert extract_pubmedqa_answer("We conclude that the answer is no.") == "no"
         assert extract_pubmedqa_answer("Answer: maybe") == "maybe"
+        # Ensure Priority 3 returns LAST occurrence in tail window rather than 'no' appearing before 'yes'
+        assert extract_pubmedqa_answer("There is no doubt that the outcome is yes") == "yes"
         assert extract_pubmedqa_answer("random gibberish") is None
 
     def test_scoring(self):
@@ -52,10 +54,17 @@ class TestMetrics:
         assert pytest.approx(changes["delta_1_to_2"], 1e-4) == 0.15
         assert pytest.approx(changes["delta_2_to_3"], 1e-4) == 0.03
 
-    def test_mcnemar_test(self):
-        # (both_correct, method_a_only, method_b_only, both_incorrect)
+    def test_mcnemar_test_and_holm_correction(self):
+        from src.shared.metrics import holm_bonferroni_correction
         res = mcnemar_test((50, 20, 5, 25))
-        assert "statistic" in res
-        assert "p_value" in res
+        assert res["discordant_pairs"] == 25
+        assert res["method_only"] == 20
+        assert res["control_only"] == 5
         assert res["statistic"] > 0
         assert res["p_value"] < 0.05
+
+        adj = holm_bonferroni_correction([0.005, 0.04, 0.20])
+        assert len(adj) == 3
+        assert pytest.approx(adj[0], 1e-6) == 0.015
+        assert pytest.approx(adj[1], 1e-6) == 0.08
+        assert pytest.approx(adj[2], 1e-6) == 0.20

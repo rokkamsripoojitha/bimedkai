@@ -16,7 +16,7 @@ class TestReasoningMethods:
 
     @pytest.fixture(scope="class")
     def shared_infra(self):
-        llm = BioMistralLLM(backend="auto")
+        llm = BioMistralLLM(backend="auto", allow_test_mode=True)
         embedder = BiomedicalEmbedder(device="cpu")
         vstore = BiomedicalVectorStore(dimension=768)
 

@@ -84,24 +84,22 @@ def extract_entities_and_triples_from_corpus(documents):
 
 
 def build_smoke_test_graph(output_path: str = "data/graph/biomed_kg.json") -> BiomedicalKnowledgeGraph:
-    """Build the verified reference sample graph for testing and smoke-test runs."""
-    logger.info("Building smoke-test Knowledge Graph and Hypergraph from verified reference corpus...")
+    """Build leakage-free reference sample graph from MedMCQA train split and textbook facts."""
+    logger.info("Building leakage-free smoke-test Knowledge Graph and Hypergraph from MedMCQA train split...")
     loader = BiomedicalDatasetLoader()
 
-    medmcqa_items = loader.load_medmcqa(split="validation")[:500]
-    pubmedqa_items = loader.load_pubmedqa(split="train")[:500]
+    # Strictly use train split (disjoint from validation evaluation questions) to prevent data leakage
+    medmcqa_train_items = loader.load_medmcqa(split="train", max_items=2000)
 
     corpus_docs = []
-    for item in medmcqa_items:
-        if item.get("explanation"):
-            corpus_docs.append({"id": item["id"], "text": item["explanation"]})
-    for item in pubmedqa_items:
-        if item.get("context"):
-            corpus_docs.append({"id": item["id"], "text": item["context"]})
+    for item in medmcqa_train_items:
+        exp = (item.get("explanation") or "").strip()
+        if len(exp) > 30:
+            corpus_docs.append({"id": item["id"], "text": exp})
 
     triples, hyperedges = extract_entities_and_triples_from_corpus(corpus_docs)
 
-    kg = BiomedicalKnowledgeGraph(kg_path=output_path)
+    kg = BiomedicalKnowledgeGraph(kg_path=None)
 
     core_facts = [
         ("benign prostatic hyperplasia", "causes", "urinary tract obstruction", "BPH leads to urinary obstruction and bladder hypertrophy.", "Robbins Pathology"),
@@ -187,7 +185,7 @@ def build_knowledge_graph(
         return build_smoke_test_graph(output_path)
 
     logger.info(f"Loading full PrimeKG dataset from '{primekg_path}' (MD5 prefix: {get_file_md5(primekg_path)})...")
-    kg = BiomedicalKnowledgeGraph(kg_path=output_path)
+    kg = BiomedicalKnowledgeGraph(kg_path=None)
     stats = kg.load_primekg_csv(csv_path=primekg_path, max_rows=max_rows, build_hyperedges=True)
 
     logger.info(

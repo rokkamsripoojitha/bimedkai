@@ -90,6 +90,8 @@ biomedkai/
 │   ├── analyze_results.py              # Run statistical analysis & plot figures
 │   ├── generate_report.py              # Generate reports/experiment_report.md
 │   └── run_all.py                      # One-command master pipeline orchestrator
+├── notebooks/
+│   └── run_biomedkai_gpu.ipynb         # Free Colab T4 GPU 4-bit NF4 execution notebook
 ├── data/                               # Raw datasets, processed splits, indexes, and graphs
 ├── checkpoints/                        # Resumable evaluation checkpoints
 ├── logs/                               # Structured execution logs
@@ -221,31 +223,43 @@ Before starting a full evaluation run on the laboratory GPU machine:
 ### End-to-End GPU Execution Sequence
 
 ```bash
-# Step 1: Environment Setup & Hardware Diagnostics
-python scripts/setup_environment.py
+# Step 1: Run Environment Setup & Hardware Diagnostics
+python scripts/diagnose_gpu.py
 
-# Step 2: Download Benchmark Datasets (MedMCQA & PubMedQA)
+# Step 2: Download and Cache Pretrained Model Weights (BioMistral-7B & NeuML Embeddings)
+python scripts/download_models.py
+
+# Step 3: Download Benchmark Datasets (MedMCQA & PubMedQA)
 python scripts/download_datasets.py
 
-# Step 3: Build FAISS Vector Retrieval Index
-python scripts/build_index.py
-
-# Step 4: Build Knowledge Graph from PrimeKG
+# Step 4: Build Knowledge Graph (Full PrimeKG or Synthetic Smoke-Test)
+# For PrimeKG: place primekg.csv in data/raw/
 python scripts/build_graph.py --primekg-path data/raw/primekg.csv --output-path data/graph/biomed_kg.json
+# (Or fallback smoke-test: python scripts/build_graph.py --smoke-test)
 
-# Step 5: Execute Test Suite (Verify 100% Pass)
+# Step 5: Build FAISS Vector Retrieval Index
+python scripts/build_index.py --device auto
+
+# Step 6: Validate Artifact Integrity
+python scripts/validate_graph_and_index.py
+
+# Step 7: Execute Automated Test Suite (71 tests)
 python -m pytest tests/ -v
 
-# Step 6: Execute 20-Question Pilot Verification
-python scripts/run_pilot.py
+# Step 8: Run 1-Question Genuine Model Smoke Tests
+python scripts/smoke_test_llm.py --quantization 4bit
+python scripts/smoke_test_embeddings.py
 
-# Step 7: Execute Full Experimental Sweep (e.g., 300 questions per dataset per seed)
-python scripts/run_experiments.py --sample-size 300 --seeds 42 123 999
+# Step 9: Execute 20-Question Pilot Verification
+python scripts/run_pilot.py --quantization 4bit
 
-# Step 8: Statistical Analysis, Tables, & Figures
+# Step 10: Execute Full Experimental Sweep (e.g., 300 questions per dataset per seed)
+python scripts/run_experiments.py --sample-size 300 --quantization 4bit
+
+# Step 11: Statistical Analysis, Tables, & Figures
 python scripts/analyze_results.py
 
-# Step 9: Re-generate Comprehensive Research Report
+# Step 12: Re-generate Comprehensive Research Report
 python scripts/generate_report.py
 ```
 
@@ -253,15 +267,19 @@ python scripts/generate_report.py
 
 ## 6. Key Engineering Optimizations & Context Safety
 
-1. **$O(M)$ Fast Inverted Entity Lookup Index:**
-   - **Problem:** Naive $O(N)$ string matching scanned all 129,000+ nodes for every question, causing extreme evaluation latency.
-   - **Solution:** Inverted token $n$-gram dictionary with word-boundary normalization and stopword suppression.
-   - **Performance:** Verified via benchmark (`tests/test_entity_lookup.py`), looking up entities in a 100,000-node graph takes `< 1.0 ms` per question ($O(M)$ where $M$ is question word count, invariant to graph node count $N$).
-2. **Hard Evidence Token Budgeting:**
-   - `build_evidence_block` enforces a hard limit of `max_tokens=2048` across all four reasoning methods.
-   - Boundary-safe truncation prevents mid-token artifacts and appends `... [truncated to fit evidence budget]` and `[N evidence items omitted due to token budget]`.
-3. **Prompt Context Overflow Protection:**
+1. **Genuine BioMistral-7B Inference Engine (`src/shared/llm.py`):**
+   - Supports genuine PyTorch inference with 4-bit NF4 quantization (`bitsandbytes`), reducing 7B VRAM footprint from ~15 GB to ~5.5 GB for execution on consumer/lab GPUs.
+   - Singleton model caching ensures weights are loaded into VRAM **exactly once** and shared across all methods and questions.
+   - Fail-loud semantics (`allow_test_mode=False` default): execution halts immediately if real GPU inference cannot be established, preventing silent fallbacks.
+   - Tracks per-question latency, true tokenizer prompt/completion tokens, and peak GPU memory (`torch.cuda.max_memory_allocated`).
+2. **$O(M)$ Fast Inverted Entity Lookup Index:**
+   - Inverted token $n$-gram dictionary with word-boundary normalization and stopword suppression.
+   - Verified via benchmark (`tests/test_entity_lookup.py`), looking up entities in a 100,000-node graph takes `< 1.0 ms` per question ($O(M)$ where $M$ is question word count, invariant to graph node count $N$).
+3. **Hard Evidence Token Budgeting & Prompt Context Protection:**
+   - `build_evidence_block` enforces a hard limit of `max_tokens=2048` across all four reasoning methods with boundary-safe truncation.
    - `validate_prompt_budget` enforces a strict 3,840-token ceiling before passing prompts to `BioMistral-7B`, guaranteeing at least 256 tokens for completion without context overflow.
+4. **Corpus Fingerprinting in Vector Retrieval:**
+   - FAISS index persists a deterministic SHA-256 corpus fingerprint, verifying that retrieval cannot accidentally use a stale or mismatched index.
 
 ---
 
@@ -271,22 +289,18 @@ python scripts/generate_report.py
 - **Methodological Fidelity:** [`reports/methodology.md`](reports/methodology.md)
 - **Limitations & Threats to Validity:** [`reports/limitations.md`](reports/limitations.md)
 - **Reproducibility Guide:** [`reports/reproducibility.md`](reports/reproducibility.md)
-- **Statistical Tables:** `results/tables/*.csv`
+- **Statistical Tables:** `results/tables/*.csv` (Genuine GPU) and `results/test_only/tables/*.csv` (CPU validation)
 - **Publication Figures:** `results/figures/*.png` and `results/figures/*.pdf`
 
 ---
 
 ## 8. Current Execution & Experimental Status
 
-- **Automated Test Suite:** 60 of 60 tests passing (`pytest tests/ -v`, 100% pass rate in 85s).
-- **Pilot Evaluation:** Completed (24 method-depth-dataset configurations, 20 questions each).
-- **Full Sweep:** Completed all 72 configurations (4 methods x 2 datasets x 3 depths x 3 seeds).
-- **Total Valid Evaluations:** 3,613 question evaluations scored and verified.
-- **Integrity Audit:** `results/processed/validation_audit.json` reports 0 corrupt records, 0 duplicate records, and 0 depth-budget violations.
-- **Key Findings:**
-  1. The **Flat Chain-of-Thought Control** baseline remains statistically indistinguishable from graph methods ($p > 0.05$ across all paired McNemar tests) when matched for reasoning iterations.
-  2. Accuracy gains predominantly occur between Depth 1 and Depth 2; accuracy distinctly plateaus from Depth 2 to Depth 3 ($\Delta_{2\to 3} \approx 0$).
-  3. Graph methods incur 20% to 35% higher token overhead and proportional latency increases compared to the flat control.
+- **Automated Test Suite:** 70 passed, 1 skipped (GPU integration test reserved for CUDA environment) out of 71 tests (`python -m pytest tests/ -v`).
+- **Results Validator:** `python src/evaluation/validate_results.py` verified returning `Status: NO_DATA` (`Total files: 0`) cleanly on empty `results/raw/`.
+- **Code & Leakage Audit:** Completed ([`reports/code_audit.md`](reports/code_audit.md)). Fixed MedMCQA/PubMedQA corpus data leakage (`0` eval overlap verified across 1,531 split IDs), separated pilot (`seed=100`) from eval splits (`42, 123, 999`), fixed KRAGEN KG-grounding and retrieval matching, added `backend="hf_endpoint"` hosted inference client with retries & live probe verification, and added Holm-Bonferroni correction.
+- **Directory Isolation:** Historical CPU heuristic runs (`test_only_mode`, `N=50`) are quarantined in `results/test_only/`, keeping `results/raw/` clean for genuine `BioMistral-7B` runs.
+- **Milestone 5 & 6 Genuine Sweep Status:** Ready for GPU execution via [`notebooks/run_biomedkai_gpu.ipynb`](notebooks/run_biomedkai_gpu.ipynb) (4-bit NF4 on CUDA GPU, e.g., Google Colab T4). Local laptop has 7.69 GB physical RAM without CUDA (`BioMistral/BioMistral-7B` checkpoint `pytorch_model.bin` is `13.49 GB`), and HF Hub serverless Inference Providers / OpenRouter report zero hosted endpoints for `BioMistral/BioMistral-7B`.
 
 ---
 

@@ -1,30 +1,36 @@
-# Models and Inference Configuration
+# Models and Inference Configuration for Research-Grade GPU Execution
 
 llm:
   model_id: "BioMistral/BioMistral-7B"
+  model_revision: "9a11e1ffa817c211cbb52ee1fb312dc6b61b40a5"
   tokenizer_id: "BioMistral/BioMistral-7B"
-  default_device: "auto"
-  default_dtype: "auto"
+  backend: "auto"                     # Options: 'auto', 'transformers' (local GPU/high-RAM), 'hf_endpoint' (dedicated URL via env)
+  default_device: "auto"              # Options: 'auto', 'cuda', 'cuda:0', 'cpu'
+  quantization: "4bit"                # Options: '4bit' (NF4 via bitsandbytes), '8bit', 'bf16', 'fp16', 'none'
   low_cpu_mem_usage: true
+  device_map: "auto"
   max_new_tokens: 256
-  temperature: 0.0
+  temperature: 0.0                    # Greedy deterministic decoding
   do_sample: false
   top_p: 1.0
   repetition_penalty: 1.05
-  # Labelled fallback mode if GPU/RAM hardware cannot physically allocate 14GB weights on CPU:
-  test_mode_enabled_if_hardware_constrained: true
+  max_retries: 3
+  request_timeout: 60.0
+  allow_test_mode: false              # Enforce genuine model weights or live endpoint for research evaluations
 
 embeddings:
   model_id: "NeuML/biomedbert-base-embeddings"
   tokenizer_id: "NeuML/biomedbert-base-embeddings"
   dimension: 768
-  normalize_embeddings: true
-  batch_size: 16
-  max_length: 512
-  device: "cpu"
+  normalize_embeddings: true          # Strict L2 normalization for inner-product cosine equivalence
+  batch_size: 4                       # Conservative CPU batch size for 7.69 GB RAM safety (16 on CUDA)
+  max_length: 384
+  pooling: "mean_pooling"
+  default_device: "auto"              # Uses CUDA if available, else CPU
 
 retrieval:
-  index_type: "IndexFlatIP"
+  index_type: "IndexFlatIP"           # Exact inner-product FAISS search
   top_k: 5
   normalize_query: true
   score_metric: "cosine_similarity"
+  verify_corpus_fingerprint: true     # Protects against stale or altered index reuse

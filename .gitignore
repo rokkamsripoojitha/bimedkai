@@ -23,15 +23,16 @@ wheels/
 *.egg-info/
 .installed.cfg
 *.egg
+*.zip
 
-# Virtual environments
+# Virtual environments & secrets
 .env
 .venv
 env/
 venv/
 ENV/
 
-# Data and large artifacts (keep structure, exclude large model weights and full cache)
+# Large rebuildable artifacts (keep directory structure)
 data/raw/*
 !data/raw/.gitkeep
 data/processed/*
@@ -41,11 +42,13 @@ data/indexes/*
 data/graph/*
 !data/graph/.gitkeep
 
-# Checkpoints and logs
+# Checkpoints, logs, and quarantined legacy test-only raw dumps
 checkpoints/*
 !checkpoints/.gitkeep
 logs/*
 !logs/.gitkeep
+results/test_only/raw/*
+results/test_only/figures/*
 
 # Test artifacts
 .pytest_cache/

@@ -16,7 +16,7 @@ class BiomedicalDatasetLoader:
         os.makedirs(raw_dir, exist_ok=True)
         os.makedirs(processed_dir, exist_ok=True)
 
-    def load_medmcqa(self, split: str = "validation") -> List[Dict[str, Any]]:
+    def load_medmcqa(self, split: str = "validation", max_items: Optional[int] = None) -> List[Dict[str, Any]]:
         """
         Load MedMCQA dataset and convert to standardized format.
         Options mapped to A, B, C, D with reference answer letter.
@@ -27,15 +27,19 @@ class BiomedicalDatasetLoader:
             ds = datasets.load_dataset("med_mcqa", split=split)
 
         standardized = []
+        seen_ids = set()
         letter_map = {0: "A", 1: "B", 2: "C", 3: "D"}
 
         for item in ds:
-            # Validate cop is present
             cop = item.get("cop")
             if cop is None or cop not in letter_map:
                 continue
 
-            q_id = str(item.get("id", len(standardized)))
+            q_id = f"medmcqa_{str(item.get('id', len(standardized)))}"
+            if q_id in seen_ids:
+                continue
+            seen_ids.add(q_id)
+
             q_text = item.get("question", "").strip()
             options = {
                 "A": str(item.get("opa", "")).strip(),
@@ -46,7 +50,7 @@ class BiomedicalDatasetLoader:
             ref_ans = letter_map[cop]
 
             standardized.append({
-                "id": f"medmcqa_{q_id}",
+                "id": q_id,
                 "dataset": "medmcqa",
                 "question": q_text,
                 "options": options,
@@ -57,8 +61,11 @@ class BiomedicalDatasetLoader:
                     "subject": item.get("subject_name", ""),
                     "topic": item.get("topic_name", ""),
                     "choice_type": item.get("choice_type", "single"),
+                    "split": split,
                 },
             })
+            if max_items and len(standardized) >= max_items:
+                break
 
         return standardized
 
@@ -111,6 +118,8 @@ class BiomedicalDatasetLoader:
         sample_size: int = 300,
         seed: int = 42,
         save_to_disk: bool = True,
+        exclude_ids: Optional[set] = None,
+        force_regenerate: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Get or create a reproducible deterministic sample of questions.
@@ -119,7 +128,7 @@ class BiomedicalDatasetLoader:
         filename = f"{dataset_name}_seed_{seed}_size_{sample_size}.json"
         cached_path = os.path.join(self.processed_dir, filename)
 
-        if os.path.exists(cached_path):
+        if os.path.exists(cached_path) and not force_regenerate:
             with open(cached_path, "r", encoding="utf-8") as f:
                 return json.load(f)
 
@@ -129,6 +138,9 @@ class BiomedicalDatasetLoader:
             all_items = self.load_pubmedqa(split="train")
         else:
             raise ValueError(f"Unknown dataset: {dataset_name}")
+
+        if exclude_ids:
+            all_items = [item for item in all_items if item["id"] not in exclude_ids]
 
         rng = random.Random(seed)
         num_to_sample = min(sample_size, len(all_items))

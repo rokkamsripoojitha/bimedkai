@@ -1,4 +1,4 @@
-"""Tests verifying the Flat Chain-of-Thought Control baseline."""
+"""Tests verifying the Flat Chain-of-Thought Control baseline and strict graph isolation."""
 
 import pytest
 import numpy as np
@@ -12,7 +12,7 @@ class TestFlatControlMethod:
 
     @pytest.fixture(scope="class")
     def control_infra(self):
-        llm = BioMistralLLM(backend="auto")
+        llm = BioMistralLLM(backend="auto", allow_test_mode=True)
         embedder = BiomedicalEmbedder(device="cpu")
         vstore = BiomedicalVectorStore(dimension=768)
 
@@ -47,3 +47,18 @@ class TestFlatControlMethod:
         assert len(res["reasoning_trace"]) == depth
         assert res["retrieval_calls"] == depth
         assert res["predicted_answer"] is not None
+
+    def test_flat_baseline_strict_isolation_from_graph(self, control_infra, sample_question):
+        """Verifies that flat baseline does not contain or access knowledge graph attributes."""
+        llm, embedder, vstore = control_infra
+        control = FlatControlMethod(llm, embedder, vstore)
+
+        # Confirm control does not hold a knowledge graph instance
+        assert not hasattr(control, "kg"), "Flat control method must not have a knowledge graph attribute!"
+        assert not hasattr(control, "knowledge_graph")
+
+        res = control.run(sample_question, depth=2, seed=42)
+        # Check reasoning traces have NO graph traversals or hyperedges
+        for step in res["reasoning_trace"]:
+            assert "traversal" not in step, "Flat control step must not contain graph traversal!"
+            assert "hyperedges" not in step, "Flat control step must not contain hyperedges!"

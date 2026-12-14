@@ -1,22 +1,21 @@
 """BiomedKAI / CARE-RAG: Depth-Governed Biomedical Knowledge Graph Traversal."""
 
 import time
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from src.shared.llm import BioMistralLLM
 from src.shared.embeddings import BiomedicalEmbedder
 from src.shared.vector_store import BiomedicalVectorStore
 from src.shared.knowledge_graph import BiomedicalKnowledgeGraph
 from src.shared.prompts import (
     build_system_prompt,
-    format_question_mcqa,
-    format_question_pubmedqa,
     build_evidence_block,
     build_reasoning_prompt,
 )
-from src.shared.metrics import (
-    extract_medmcqa_answer,
-    extract_pubmedqa_answer,
-    score_answer,
+from src.methods._base import (
+    format_question_prompt,
+    accumulate_prior_reasoning,
+    resolve_node_names,
+    finalize_method_result,
 )
 
 
@@ -42,79 +41,101 @@ class BiomedKAIMethod:
         depth: int = 1,
         seed: int = 42,
     ) -> Dict[str, Any]:
-        """
-        Execute BiomedKAI reasoning for a question at prescribed depth (1, 2, or 3).
-        """
+        """Execute BiomedKAI reasoning for a question at prescribed depth (1, 2, or 3)."""
         t0 = time.perf_counter()
         dataset_type = question_item.get("dataset", "medmcqa")
-        q_id = question_item["id"]
         q_text = question_item["question"]
-        ref_ans = question_item["reference_answer"]
-
-        # Format question text for prompt
-        if dataset_type == "medmcqa":
-            formatted_q = format_question_mcqa(q_text, question_item.get("options", {}))
-        else:
-            formatted_q = format_question_pubmedqa(q_text)
-
+        formatted_q = format_question_prompt(question_item)
         system_prompt = build_system_prompt()
 
-        # Seed entity extraction
+        # Extract seed entities from the biomedical KG
+        t_ret = time.perf_counter()
         seed_entities = self.kg.extract_seed_entities(q_text)
+        retrieval_latency = time.perf_counter() - t_ret
+        graph_operations = 1
 
-        accumulated_reasoning = ""
-        reasoning_trace = []
+        reasoning_trace: List[Dict[str, Any]] = []
         retrieved_evidence: List[Dict[str, Any]] = []
+        seen_doc_ids = set()
         total_prompt_tokens = 0
         total_completion_tokens = 0
         retrieval_calls = 0
+        llm_latency = 0.0
+        retry_count = 0
+        error_msg = None
 
         # Perform exactly `depth` iterations
         for current_iteration in range(1, depth + 1):
-            # Graph traversal for the current hop
+            prior_reasoning = accumulate_prior_reasoning(reasoning_trace)
+
+            t_step_ret = time.perf_counter()
             traversal_result = self.kg.traverse_subgraph(
                 seed_entities=seed_entities,
                 depth=current_iteration,
                 max_neighbors=4,
             )
+            graph_operations += 1
 
-            # Retrieve text evidence matching visited graph entities and question
             subgraph_nodes = traversal_result["visited_nodes"]
-            search_query = f"{q_text} {' '.join(subgraph_nodes[:5])}"
+            entity_names = resolve_node_names(self.kg, subgraph_nodes, limit=5)
+
+            search_query = f"{q_text} {' '.join(entity_names)}".strip()
             q_emb = self.embedder.embed_query(search_query)
             evidence_items = self.vector_store.search(q_emb, top_k=3)
+            retrieval_latency += time.perf_counter() - t_step_ret
             retrieval_calls += 1
 
             for ev in evidence_items:
-                if ev not in retrieved_evidence:
+                ev_id = ev.get("id", ev.get("text", "")[:40])
+                if ev_id not in seen_doc_ids:
+                    seen_doc_ids.add(ev_id)
                     retrieved_evidence.append(ev)
 
-            # Build graph context summary
-            edges_summary = [
-                f"({e['head']}) -[{e['relation']}]-> ({e['tail']})"
-                for e in traversal_result["visited_edges"][:5]
-            ]
-            graph_context = (
-                f"Active Entities: {', '.join(subgraph_nodes[:6])}\n"
-                f"Graph Paths:\n" + "\n".join(edges_summary)
-            )
+            # Also include traceable KG edge evidence statements
+            edges_summary = []
+            for e in traversal_result["visited_edges"][:6]:
+                h_name = resolve_node_names(self.kg, [e["head"]], limit=1)[0]
+                t_name = resolve_node_names(self.kg, [e["tail"]], limit=1)[0]
+                edges_summary.append(f"({h_name}) -[{e['relation']}]-> ({t_name})")
+                if e.get("evidence"):
+                    kg_ev_id = f"kg_edge_{e['head']}_{e['relation']}_{e['tail']}"
+                    if kg_ev_id not in seen_doc_ids:
+                        seen_doc_ids.add(kg_ev_id)
+                        retrieved_evidence.append({
+                            "id": kg_ev_id,
+                            "text": f"[KG Path Hop {e.get('hop', current_iteration)}] {h_name} {e['relation']} {t_name}: {e['evidence']}",
+                            "source": e.get("source", "KG"),
+                        })
 
-            evidence_text = build_evidence_block(retrieved_evidence, max_tokens=2048, tokenizer=self.llm.tokenizer)
+            if entity_names or edges_summary:
+                graph_context = (
+                    f"Active Entities (Hop {current_iteration}): {', '.join(entity_names)}\n"
+                    f"Graph Paths:\n" + "\n".join(edges_summary)
+                )
+            else:
+                graph_context = "No matching biomedical KG entities extracted for this query."
+
+            evidence_text = build_evidence_block(
+                retrieved_evidence, max_tokens=2048, tokenizer=self.llm.tokenizer
+            )
             prompt = build_reasoning_prompt(
                 question_text=formatted_q,
                 evidence_text=evidence_text,
                 depth=depth,
                 iteration=current_iteration,
-                prior_reasoning=accumulated_reasoning,
+                prior_reasoning=prior_reasoning,
                 dataset_type=dataset_type,
                 method_name=self.name,
                 graph_context=graph_context,
                 tokenizer=self.llm.tokenizer,
             )
 
+            t_llm = time.perf_counter()
             response = self.llm.generate(prompt=prompt, system_prompt=system_prompt)
+            llm_latency += time.perf_counter() - t_llm
             total_prompt_tokens += response.prompt_tokens
             total_completion_tokens += response.completion_tokens
+            retry_count += getattr(response, "retry_count", 0)
 
             step_record = {
                 "iteration": current_iteration,
@@ -123,40 +144,30 @@ class BiomedKAIMethod:
                 "completion_tokens": response.completion_tokens,
                 "latency": response.latency_seconds,
                 "output_text": response.text,
+                "error": response.error,
             }
             reasoning_trace.append(step_record)
-            accumulated_reasoning = response.text
 
-        final_text = reasoning_trace[-1]["output_text"] if reasoning_trace else ""
-        if dataset_type == "medmcqa":
-            pred_answer = extract_medmcqa_answer(final_text)
-        else:
-            pred_answer = extract_pubmedqa_answer(final_text)
+            if response.error:
+                error_msg = response.error
+                break
 
-        is_correct = score_answer(pred_answer, ref_ans, dataset_type=dataset_type)
-        wall_clock = time.perf_counter() - t0
-
-        return {
-            "question_id": q_id,
-            "dataset": dataset_type,
-            "question": q_text,
-            "predicted_answer": pred_answer,
-            "reference_answer": ref_ans,
-            "is_correct": is_correct,
-            "supporting_evidence": retrieved_evidence,
-            "reasoning_trace": reasoning_trace,
-            "retrieval_calls": retrieval_calls,
-            "reasoning_iterations": len(reasoning_trace),
-            "wall_clock_time": wall_clock,
-            "prompt_tokens": total_prompt_tokens,
-            "completion_tokens": total_completion_tokens,
-            "total_tokens": total_prompt_tokens + total_completion_tokens,
-            "error_status": False,
-            "error_message": None,
-            "method": self.name,
-            "depth": depth,
-            "seed": seed,
-            "config_id": f"{self.name}_{dataset_type}_d{depth}_s{seed}",
-            "model_backend": self.llm.backend,
-            "model_loaded": self.llm.model_loaded,
-        }
+        return finalize_method_result(
+            method_name=self.name,
+            question_item=question_item,
+            depth=depth,
+            seed=seed,
+            reasoning_trace=reasoning_trace,
+            retrieved_evidence=retrieved_evidence,
+            retrieval_calls=retrieval_calls,
+            retrieval_latency=retrieval_latency,
+            llm_latency=llm_latency,
+            wall_clock_time=time.perf_counter() - t0,
+            total_prompt_tokens=total_prompt_tokens,
+            total_completion_tokens=total_completion_tokens,
+            llm=self.llm,
+            graph_operations=graph_operations,
+            hypergraph_operations=0,
+            retry_count=retry_count,
+            error_message=error_msg,
+        )

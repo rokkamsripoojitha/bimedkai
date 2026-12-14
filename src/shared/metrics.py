@@ -56,14 +56,12 @@ def extract_pubmedqa_answer(text: str) -> Optional[str]:
     if match:
         return match.group(1).lower()
 
-    # Priority 3: Search text for exact tokens
+    # Priority 3: Search tail of text for exact tokens and pick the LAST occurrence
     lower_text = text.lower()
-    for choice in ["yes", "no", "maybe"]:
-        if re.search(rf"\b{choice}\b", lower_text):
-            # check the end of the text
-            last_idx = lower_text.rfind(choice)
-            if last_idx >= len(lower_text) - 50:
-                return choice
+    tail_window = lower_text[-80:] if len(lower_text) > 80 else lower_text
+    matches = re.findall(r"\b(yes|no|maybe)\b", tail_window)
+    if matches:
+        return matches[-1]
 
     return None
 
@@ -131,15 +129,59 @@ def calculate_depth_changes(accuracies_by_depth: Dict[int, float]) -> Dict[str, 
     }
 
 
-def mcnemar_test(contingency_table: Tuple[int, int, int, int]) -> Dict[str, float]:
+def mcnemar_test(contingency_table: Tuple[int, int, int, int]) -> Dict[str, Any]:
     """
     Calculate McNemar test for paired binary outcomes on identical questions.
     contingency_table: (both_correct, method_a_only, method_b_only, both_incorrect)
+    Returns test statistic, p-value, discordant pair counts, odds ratio, and Cohen's g.
     """
-    _, b, c, _ = contingency_table
-    if (b + c) == 0:
-        return {"statistic": 0.0, "p_value": 1.0}
+    a, b, c, d = [int(x) for x in contingency_table]
+    discordant = b + c
+    if discordant == 0:
+        return {
+            "statistic": 0.0,
+            "p_value": 1.0,
+            "both_correct": a,
+            "method_only": b,
+            "control_only": c,
+            "both_incorrect": d,
+            "discordant_pairs": 0,
+            "odds_ratio": 1.0,
+            "cohens_g": 0.0,
+        }
+
     # McNemar with Edwards continuity correction
-    statistic = (abs(b - c) - 1.0) ** 2 / (b + c)
+    statistic = (abs(b - c) - 1.0) ** 2 / discordant if abs(b - c) >= 1 else 0.0
     p_value = float(1.0 - stats.chi2.cdf(statistic, df=1))
-    return {"statistic": float(statistic), "p_value": p_value}
+    odds_ratio = float((b + 0.5) / (c + 0.5))  # Haldane-Anscombe smoothing when 0
+    cohens_g = float((b / discordant) - 0.5)
+    return {
+        "statistic": float(statistic),
+        "p_value": p_value,
+        "both_correct": a,
+        "method_only": b,
+        "control_only": c,
+        "both_incorrect": d,
+        "discordant_pairs": discordant,
+        "odds_ratio": odds_ratio,
+        "cohens_g": cohens_g,
+    }
+
+
+def holm_bonferroni_correction(p_values: List[float]) -> List[float]:
+    """
+    Apply step-down Holm-Bonferroni correction for multiple hypothesis tests.
+    Preserves original list order.
+    """
+    m = len(p_values)
+    if m == 0:
+        return []
+    indexed = sorted(enumerate(p_values), key=lambda x: x[1])
+    adjusted = [1.0] * m
+    prev_adj = 0.0
+    for rank, (orig_idx, p_val) in enumerate(indexed):
+        cand = min(1.0, (m - rank) * float(p_val))
+        adj = max(prev_adj, cand)
+        adjusted[orig_idx] = adj
+        prev_adj = adj
+    return adjusted

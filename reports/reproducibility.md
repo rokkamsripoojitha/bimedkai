@@ -1,21 +1,23 @@
 # Reproducibility Guide and System Audit
 
-This document details the exact replication protocol, deterministic seeds, directory layout, and verification commands for the study.
+This document details the exact replication protocol, deterministic seeds, directory layout, and verification commands for:
+**"Reasoning-Depth Budgets for Knowledge-Graph-Grounded Biomedical Reasoning: BiomedKAI, KRAGEN, and HyperGraphRAG Against a Matched Chain-of-Thought Control"**
 
 ---
 
-## 1. System Environment
+## 1. System Environment & Hardware Profiles
 
-- **Python Version:** 3.11.9
-- **Operating System:** Microsoft Windows 11 / 10 x64
-- **PyTorch:** 2.14.0
-- **Transformers:** 5.15.1
-- **FAISS:** 1.15.1
-- **Datasets:** 5.1.0
-- **NetworkX:** 3.6.1
-- **SciPy:** 1.17.1
-- **Pandas:** 3.0.6
-- **NumPy:** 2.4.2
+### Profile A: Laboratory NVIDIA GPU Computer (Recommended for Genuine Research Sweeps)
+- **Target OS:** Ubuntu Linux (20.04/22.04 LTS) or Windows 10/11 x64
+- **GPU:** NVIDIA GPU with $\ge 8$ GB VRAM (e.g. RTX 3080/4080/4090, A100, V100, T4)
+- **CUDA:** 12.1+ / 11.8+
+- **Python:** 3.10+ (recommended 3.11)
+- **Key Libraries:** `torch>=2.4.0`, `transformers>=4.40.0`, `accelerate>=0.30.0`, `bitsandbytes>=0.43.0`, `faiss-cpu>=1.8.0`
+
+### Profile B: Local Development / CI Environment (Unit Testing & Pipeline Validation)
+- **Target OS:** Windows 11 / 10 x64 or macOS / Linux
+- **RAM:** 8.0 GB
+- **Execution:** CPU mode (`allow_test_mode=True` for automated tests)
 
 ---
 
@@ -38,68 +40,67 @@ Sample questions for each seed are cached in `data/processed/`:
 
 ---
 
-## 3. End-to-End Replication Workflow
+## 3. End-to-End Replication Workflow (CUDA GPU or Dedicated HF Inference Endpoint)
 
-Execute the following commands in order from the repository root:
-
-### Windows PowerShell
-
-```powershell
-# 1. Verify Environment
-python scripts/setup_environment.py
-
-# 2. Download Datasets & Prepare Deterministic Splits
-python scripts/download_datasets.py
-
-# 3. Build Shared FAISS Index
-python scripts/build_index.py
-
-# 4. Construct Shared Biomedical Knowledge Graph & Hypergraph
-python scripts/build_graph.py
-
-# 5. Execute Automated Unit & Regression Tests
-pytest tests/ -v
-
-# 6. Execute 20-Question Pilot Evaluation
-python scripts/run_pilot.py
-
-# 7. Execute Experimental Sweep
-python scripts/run_experiments.py --sample-size 50 --seeds 42 123 999
-
-# 8. Run Statistical Analysis, Table Compilation, & Figure Plotting
-python scripts/analyze_results.py
-
-# 9. Generate Research Report
-python scripts/generate_report.py
-```
-
-### Linux / Bash / Google Colab
+Option A (Dedicated NVIDIA GPU >= 8 GB VRAM) or Option B (Hosted `HF_INFERENCE_ENDPOINT` + `HF_TOKEN` serving `BioMistral/BioMistral-7B`):
 
 ```bash
-# Set PYTHONPATH
-export PYTHONPATH=.
+# Option A: CUDA GPU Diagnostics
+python scripts/diagnose_gpu.py
 
-# Execute Full Pipeline
-python scripts/setup_environment.py
-python scripts/download_datasets.py
-python scripts/build_index.py
-python scripts/build_graph.py
-pytest tests/ -v
-python scripts/run_pilot.py
-python scripts/run_experiments.py --sample-size 50 --seeds 42 123 999
+# Option B (Hosted Endpoint on CPU Laptop — requires explicit endpoint URL & HF token):
+# set HF_TOKEN=hf_...          (PowerShell: $env:HF_TOKEN="hf_...")
+# set HF_INFERENCE_ENDPOINT=https://...endpoints.huggingface.cloud
+# python scripts/smoke_test_llm.py --backend hf_endpoint
+
+# 1. Verify Leakage-Free Datasets, KG & FAISS Index
+python scripts/validate_graph_and_index.py
+
+# 2. Execute Automated Test Suite (71 tests)
+python -m pytest tests/ -v
+
+# 3. Run 1-Question Genuine Model Smoke Tests
+python scripts/smoke_test_llm.py --backend auto
+python scripts/smoke_test_embeddings.py
+
+# 4. Run 20-Question Pilot Verification Sweep (seed=100, disjoint from eval)
+python scripts/run_pilot.py --backend auto
+
+# 5. Run Full Experimental Sweep (72 configurations: 4 methods x 2 datasets x 3 depths x 3 seeds)
+python scripts/run_experiments.py --sample-size 300 --backend auto
+
+# 6. Run Result Audit, Statistical Analysis (Holm-corrected), & 10 Publication Plots
+python src/evaluation/validate_results.py
 python scripts/analyze_results.py
+
+# 7. Re-generate Final Comprehensive Research Report
 python scripts/generate_report.py
 ```
 
 ---
 
-## 4. Result Artifact Verification
+## 4. Result Artifact Schema & Directory Separation
 
-- **Raw Question Records:** `results/raw/*.jsonl`
-- **Audit Report:** `results/processed/validation_audit.json`
-- **Accuracy & Confidence Intervals:** `results/tables/accuracy_and_confidence_intervals.csv`
-- **Regression Slopes:** `results/tables/accuracy_slopes.csv`
-- **Paired McNemar Tests:** `results/tables/paired_comparisons_vs_control.csv`
-- **Latency & Tokens:** `results/tables/latency_and_tokens_summary.csv`
-- **Figures (PNG & PDF):** `results/figures/*.png`, `results/figures/*.pdf`
-- **Comprehensive Report:** `reports/experiment_report.md`
+- **Genuine GPU Research Runs:** Stored atomically in `results/raw/*.jsonl`.
+- **Pipeline-Validation / CPU Test-Only Runs:** Strictly isolated into `results/test_only/raw/*.jsonl`.
+- **Derived CSV Tables:** Saved in `results/tables/*.csv` (or `results/test_only/tables/*.csv`).
+- **Publication Figures:** Saved in `results/figures/*.png` and `results/figures/*.pdf`.
+- **Per-Question Record Schema:**
+  - `question_id`: Unique question identifier.
+  - `dataset`: `medmcqa` or `pubmedqa`.
+  - `method`: `biomedkai`, `kragen`, `hypergraph_rag`, or `flat_control`.
+  - `depth`: `1`, `2`, or `3`.
+  - `seed`: Random seed integer (`42`, `123`, `999`).
+  - `predicted_answer`: Extracted model answer.
+  - `reference_answer`: Ground truth label.
+  - `is_correct`: `1` if exact match, else `0`.
+  - `prompt_tokens`: Exact prompt token count via official BioMistral tokenizer.
+  - `completion_tokens`: Exact generated token count.
+  - `total_tokens`: Sum of prompt and completion tokens.
+  - `llm_calls`: Number of actual LLM generation calls.
+  - `retrieval_calls`: Number of vector store searches.
+  - `reasoning_iterations`: Number of reasoning loops executed.
+  - `wall_clock_time`: Elapsed seconds.
+  - `peak_gpu_memory_mb`: Peak VRAM allocated during generation (MB).
+  - `is_genuine_inference`: Boolean confirming genuine model weights were executed.
+  - `model_backend`: `transformers` or `test_only_mode`.

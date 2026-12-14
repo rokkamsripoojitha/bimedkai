@@ -21,7 +21,7 @@ class PilotEvaluator:
     def run_pilot(
         self,
         sample_size: int = 20,
-        seed: int = 42,
+        seed: int = 100,
         output_csv: str = "results/tables/pilot_summary.csv",
     ) -> pd.DataFrame:
         """

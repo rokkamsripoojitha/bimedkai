@@ -58,7 +58,10 @@ class ExperimentRunner:
 
         set_seed(seed)
         method_obj = self.methods[method_name]
-        filepath = self.checkpoint_manager.get_run_filepath(method_name, dataset_name, depth, seed)
+        is_genuine = getattr(self.llm, "is_genuine_inference", False)
+        filepath = self.checkpoint_manager.get_run_filepath(
+            method_name, dataset_name, depth, seed, is_genuine=is_genuine
+        )
         completed_ids = self.checkpoint_manager.get_completed_question_ids(filepath)
 
         t_config_start = time.perf_counter()
@@ -68,11 +71,16 @@ class ExperimentRunner:
         total_tokens_sum = 0
         retrieval_calls_sum = 0
 
-        # First tally existing records if resuming
+        # First tally deduplicated existing records if resuming
         if completed_ids:
+            seen_existing = set()
             existing_records = self.checkpoint_manager.load_records(filepath)
             for rec in existing_records:
-                if rec.get("is_correct") == 1:
+                rqid = rec.get("question_id")
+                if not rqid or rqid in seen_existing:
+                    continue
+                seen_existing.add(rqid)
+                if rec.get("is_correct") == 1 and not rec.get("error_status"):
                     correct_count += 1
                 total_tokens_sum += rec.get("total_tokens", 0)
                 retrieval_calls_sum += rec.get("retrieval_calls", 0)
@@ -85,14 +93,18 @@ class ExperimentRunner:
             try:
                 res = method_obj.run(question_item=q, depth=depth, seed=seed)
 
-                # Strict budget assertion check: exactly `depth` logical reasoning iterations
-                if strict_budget_check:
+                # Strict budget assertion check for non-failed evaluations
+                if strict_budget_check and not res.get("error_status"):
                     actual_iterations = res.get("reasoning_iterations", 0)
                     if actual_iterations != depth:
                         raise AssertionError(
                             f"Depth budget violation! Requested depth={depth}, "
                             f"but method '{method_name}' completed {actual_iterations} iterations."
                         )
+
+                res.setdefault("is_genuine_inference", is_genuine)
+                res.setdefault("llm_calls", len(res.get("reasoning_trace", [])))
+                res.setdefault("peak_gpu_memory_mb", getattr(self.llm, "get_peak_gpu_memory_mb", lambda: 0.0)())
 
             except Exception as e:
                 res = {
@@ -106,25 +118,36 @@ class ExperimentRunner:
                     "reasoning_trace": [],
                     "retrieval_calls": 0,
                     "reasoning_iterations": 0,
+                    "llm_calls": 0,
+                    "graph_operations": 0,
+                    "hypergraph_operations": 0,
+                    "retrieval_latency_sec": 0.0,
+                    "llm_latency_sec": 0.0,
                     "wall_clock_time": 0.0,
                     "prompt_tokens": 0,
                     "completion_tokens": 0,
                     "total_tokens": 0,
+                    "retry_count": 0,
                     "error_status": True,
                     "error_message": str(e),
                     "method": method_name,
                     "depth": depth,
                     "seed": seed,
                     "config_id": f"{method_name}_{dataset_name}_d{depth}_s{seed}",
+                    "model_id": getattr(self.llm, "model_id", "unknown"),
+                    "model_revision": getattr(self.llm, "model_revision", "unknown"),
                     "model_backend": self.llm.backend,
                     "model_loaded": self.llm.model_loaded,
+                    "is_genuine_inference": is_genuine,
+                    "quantization": getattr(self.llm, "quantization", None),
+                    "peak_gpu_memory_mb": getattr(self.llm, "get_peak_gpu_memory_mb", lambda: 0.0)(),
                 }
 
             self.checkpoint_manager.append_record(filepath, res)
             completed_ids.add(qid)
             newly_evaluated += 1
 
-            if res.get("is_correct") == 1:
+            if res.get("is_correct") == 1 and not res.get("error_status"):
                 correct_count += 1
             total_tokens_sum += res.get("total_tokens", 0)
             retrieval_calls_sum += res.get("retrieval_calls", 0)

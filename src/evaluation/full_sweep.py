@@ -74,8 +74,9 @@ class FullSweepOrchestrator:
         summary_rows = []
         config_idx = 0
 
-        for ds_name in self.datasets:
-            for seed in self.seeds:
+        # Seed outermost so every completed seed yields balanced coverage across both datasets, all methods, and all depths
+        for seed in self.seeds:
+            for ds_name in self.datasets:
                 sample_questions = dataset_samples[ds_name][seed]
                 for method in self.methods:
                     for depth in self.depths:

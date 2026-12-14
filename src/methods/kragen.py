@@ -1,27 +1,31 @@
 """KRAGEN: Knowledge Retrieval Augmented Generation ENgine with Graph-of-Thoughts Subproblem Decomposition."""
 
 import time
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from src.shared.llm import BioMistralLLM
 from src.shared.embeddings import BiomedicalEmbedder
 from src.shared.vector_store import BiomedicalVectorStore
 from src.shared.knowledge_graph import BiomedicalKnowledgeGraph
 from src.shared.prompts import (
     build_system_prompt,
-    format_question_mcqa,
-    format_question_pubmedqa,
     build_evidence_block,
     build_reasoning_prompt,
 )
-from src.shared.metrics import (
-    extract_medmcqa_answer,
-    extract_pubmedqa_answer,
-    score_answer,
+from src.methods._base import (
+    format_question_prompt,
+    accumulate_prior_reasoning,
+    resolve_node_names,
+    finalize_method_result,
 )
 
 
 class KRAGENMethod:
-    """KRAGEN method implementing graph-of-thoughts subproblem decomposition and retrieval."""
+    """
+    KRAGEN method implementing Graph-of-Thoughts subproblem decomposition grounded
+    in the shared biomedical knowledge graph and vector retrieval store.
+    Matches LLM and vector retrieval call counts (exactly `depth` each) across depths 1, 2, and 3
+    for a rigorously fair comparison against the Flat Control.
+    """
 
     def __init__(
         self,
@@ -36,27 +40,46 @@ class KRAGENMethod:
         self.kg = knowledge_graph
         self.name = "kragen"
 
-    def _decompose_subproblems(self, question: str, iteration: int) -> List[str]:
+    def _decompose_subproblem(
+        self,
+        question: str,
+        iteration: int,
+        entity_names: List[str],
+        prior_reasoning: str,
+    ) -> Dict[str, Any]:
         """
-        Decompose biomedical problem into structured subproblems based on reasoning stage.
-        Iteration 1: Primary pathology / anatomical identification.
-        Iteration 2: Etiology, progression, and physiological mechanism.
-        Iteration 3: Clinical distinction, definitive diagnosis, and intervention.
+        Construct the Graph-of-Thoughts subproblem node for the current reasoning depth,
+        conditioned on KG seed concepts and accumulated prior thought outputs.
         """
+        ent_focus = ", ".join(entity_names[:4]) if entity_names else "primary clinical concepts"
+        prior_hint = prior_reasoning.split("\n")[-1][:180] if prior_reasoning else ""
+
         if iteration == 1:
-            return [
-                f"Identify primary biomedical conditions and structures: {question}",
-            ]
+            subproblem = f"Identify core biomedical entities ({ent_focus}) and primary etiology: {question}"
+            node_role = "entity_and_etiology_identification"
+            parent_ids: List[str] = []
         elif iteration == 2:
-            return [
-                f"Underlying pathological mechanisms and causal relationships for: {question}",
-                f"Physiological response and complications associated with: {question}",
-            ]
-        else:  # iteration 3
-            return [
-                f"Differential diagnosis and discriminative criteria for: {question}",
-                f"Clinical intervention and definitive outcome for: {question}",
-            ]
+            subproblem = (
+                f"Analyze causal mechanisms and pathological pathways linking ({ent_focus}) "
+                f"building on prior analysis [{prior_hint}]: {question}"
+            )
+            node_role = "mechanistic_causal_synthesis"
+            parent_ids = ["thought_1"]
+        else:
+            subproblem = (
+                f"Evaluate differential diagnoses, contraindications, and discriminative criteria "
+                f"across ({ent_focus}) given [{prior_hint}]: {question}"
+            )
+            node_role = "differential_verification_and_decision"
+            parent_ids = ["thought_1", "thought_2"]
+
+        return {
+            "thought_id": f"thought_{iteration}",
+            "parent_ids": parent_ids,
+            "role": node_role,
+            "subproblem": subproblem,
+            "entity_focus": entity_names[:4],
+        }
 
     def run(
         self,
@@ -64,118 +87,137 @@ class KRAGENMethod:
         depth: int = 1,
         seed: int = 42,
     ) -> Dict[str, Any]:
-        """
-        Execute KRAGEN graph-of-thoughts decomposition reasoning at depth 1, 2, or 3.
-        """
+        """Execute KRAGEN Graph-of-Thoughts decomposition reasoning at depth 1, 2, or 3."""
         t0 = time.perf_counter()
         dataset_type = question_item.get("dataset", "medmcqa")
-        q_id = question_item["id"]
         q_text = question_item["question"]
-        ref_ans = question_item["reference_answer"]
-
-        if dataset_type == "medmcqa":
-            formatted_q = format_question_mcqa(q_text, question_item.get("options", {}))
-        else:
-            formatted_q = format_question_pubmedqa(q_text)
-
+        formatted_q = format_question_prompt(question_item)
         system_prompt = build_system_prompt()
 
-        subproblem_graph: List[Dict[str, Any]] = []
-        accumulated_reasoning = ""
-        reasoning_trace = []
+        # Ground subproblem graph in KG seed entities
+        t_ret0 = time.perf_counter()
+        seed_entities = self.kg.extract_seed_entities(q_text)
+        seed_names = resolve_node_names(self.kg, seed_entities, limit=5)
+        retrieval_latency = time.perf_counter() - t_ret0
+        graph_operations = 1
+
+        subproblem_dag: List[Dict[str, Any]] = []
+        reasoning_trace: List[Dict[str, Any]] = []
         retrieved_evidence: List[Dict[str, Any]] = []
+        seen_doc_ids = set()
         total_prompt_tokens = 0
         total_completion_tokens = 0
         retrieval_calls = 0
+        llm_latency = 0.0
+        retry_count = 0
+        error_msg = None
 
-        # Perform exactly `depth` iterations
+        # Perform exactly `depth` matched Graph-of-Thoughts iterations
         for current_iteration in range(1, depth + 1):
-            current_subproblems = self._decompose_subproblems(q_text, current_iteration)
-            iteration_evidence = []
+            prior_reasoning = accumulate_prior_reasoning(reasoning_trace)
 
-            for sp in current_subproblems:
-                sp_emb = self.embedder.embed_query(sp)
-                ev_items = self.vector_store.search(sp_emb, top_k=2)
-                retrieval_calls += 1
-                iteration_evidence.extend(ev_items)
-                subproblem_graph.append({
-                    "subproblem": sp,
-                    "iteration": current_iteration,
-                    "retrieved_count": len(ev_items),
-                })
+            t_step_ret = time.perf_counter()
+            # Retrieve KG triples linked to subproblem hop
+            traversal_result = self.kg.traverse_subgraph(
+                seed_entities=seed_entities,
+                depth=current_iteration,
+                max_neighbors=3,
+            )
+            graph_operations += 1
+            active_names = resolve_node_names(self.kg, traversal_result["visited_nodes"], limit=5) or seed_names
 
-            for ev in iteration_evidence:
-                if ev not in retrieved_evidence:
-                    retrieved_evidence.append(ev)
-
-            # Build subproblem graph context
-            sp_context_lines = [
-                f"[Thought Node {idx+1}] (Iter {sp['iteration']}): {sp['subproblem']}"
-                for idx, sp in enumerate(subproblem_graph)
-            ]
-            graph_context = (
-                "Subproblem Decomposition Graph (Graph-of-Thoughts):\n"
-                + "\n".join(sp_context_lines)
+            thought_node = self._decompose_subproblem(
+                question=q_text,
+                iteration=current_iteration,
+                entity_names=active_names,
+                prior_reasoning=prior_reasoning,
             )
 
-            evidence_text = build_evidence_block(retrieved_evidence, max_tokens=2048, tokenizer=self.llm.tokenizer)
+            # Exactly 1 vector retrieval per depth iteration (matched budget with Flat Control)
+            sp_emb = self.embedder.embed_query(thought_node["subproblem"])
+            ev_items = self.vector_store.search(sp_emb, top_k=3)
+            retrieval_latency += time.perf_counter() - t_step_ret
+            retrieval_calls += 1
+
+            thought_node["retrieved_count"] = len(ev_items)
+            subproblem_dag.append(thought_node)
+
+            for ev in ev_items:
+                ev_id = ev.get("id", ev.get("text", "")[:40])
+                if ev_id not in seen_doc_ids:
+                    seen_doc_ids.add(ev_id)
+                    retrieved_evidence.append(ev)
+
+            # Format Graph-of-Thoughts DAG + KG relational links
+            dag_lines = []
+            for node in subproblem_dag:
+                parents_str = f" <- depends on {node['parent_ids']}" if node["parent_ids"] else " (root)"
+                dag_lines.append(f"[{node['thought_id']}{parents_str}] ({node['role']}): {node['subproblem']}")
+
+            kg_relations = []
+            for e in traversal_result["visited_edges"][:4]:
+                h_n = resolve_node_names(self.kg, [e["head"]], limit=1)[0]
+                t_n = resolve_node_names(self.kg, [e["tail"]], limit=1)[0]
+                kg_relations.append(f"  KG Link: ({h_n}) -[{e['relation']}]-> ({t_n})")
+
+            graph_context = "Graph-of-Thoughts Subproblem DAG:\n" + "\n".join(dag_lines)
+            if kg_relations:
+                graph_context += "\nSupporting KG Relations:\n" + "\n".join(kg_relations)
+
+            evidence_text = build_evidence_block(
+                retrieved_evidence, max_tokens=2048, tokenizer=self.llm.tokenizer
+            )
             prompt = build_reasoning_prompt(
                 question_text=formatted_q,
                 evidence_text=evidence_text,
                 depth=depth,
                 iteration=current_iteration,
-                prior_reasoning=accumulated_reasoning,
+                prior_reasoning=prior_reasoning,
                 dataset_type=dataset_type,
                 method_name=self.name,
                 graph_context=graph_context,
                 tokenizer=self.llm.tokenizer,
             )
 
+            t_llm = time.perf_counter()
             response = self.llm.generate(prompt=prompt, system_prompt=system_prompt)
+            llm_latency += time.perf_counter() - t_llm
             total_prompt_tokens += response.prompt_tokens
             total_completion_tokens += response.completion_tokens
+            retry_count += getattr(response, "retry_count", 0)
 
             step_record = {
                 "iteration": current_iteration,
-                "subproblems": current_subproblems,
+                "thought_node": thought_node,
+                "kg_edges_count": len(traversal_result["visited_edges"]),
                 "prompt_tokens": response.prompt_tokens,
                 "completion_tokens": response.completion_tokens,
                 "latency": response.latency_seconds,
                 "output_text": response.text,
+                "error": response.error,
             }
             reasoning_trace.append(step_record)
-            accumulated_reasoning = response.text
 
-        final_text = reasoning_trace[-1]["output_text"] if reasoning_trace else ""
-        if dataset_type == "medmcqa":
-            pred_answer = extract_medmcqa_answer(final_text)
-        else:
-            pred_answer = extract_pubmedqa_answer(final_text)
+            if response.error:
+                error_msg = response.error
+                break
 
-        is_correct = score_answer(pred_answer, ref_ans, dataset_type=dataset_type)
-        wall_clock = time.perf_counter() - t0
-
-        return {
-            "question_id": q_id,
-            "dataset": dataset_type,
-            "question": q_text,
-            "predicted_answer": pred_answer,
-            "reference_answer": ref_ans,
-            "is_correct": is_correct,
-            "supporting_evidence": retrieved_evidence,
-            "reasoning_trace": reasoning_trace,
-            "retrieval_calls": retrieval_calls,
-            "reasoning_iterations": len(reasoning_trace),
-            "wall_clock_time": wall_clock,
-            "prompt_tokens": total_prompt_tokens,
-            "completion_tokens": total_completion_tokens,
-            "total_tokens": total_prompt_tokens + total_completion_tokens,
-            "error_status": False,
-            "error_message": None,
-            "method": self.name,
-            "depth": depth,
-            "seed": seed,
-            "config_id": f"{self.name}_{dataset_type}_d{depth}_s{seed}",
-            "model_backend": self.llm.backend,
-            "model_loaded": self.llm.model_loaded,
-        }
+        return finalize_method_result(
+            method_name=self.name,
+            question_item=question_item,
+            depth=depth,
+            seed=seed,
+            reasoning_trace=reasoning_trace,
+            retrieved_evidence=retrieved_evidence,
+            retrieval_calls=retrieval_calls,
+            retrieval_latency=retrieval_latency,
+            llm_latency=llm_latency,
+            wall_clock_time=time.perf_counter() - t0,
+            total_prompt_tokens=total_prompt_tokens,
+            total_completion_tokens=total_completion_tokens,
+            llm=self.llm,
+            graph_operations=graph_operations,
+            hypergraph_operations=0,
+            retry_count=retry_count,
+            error_message=error_msg,
+        )
