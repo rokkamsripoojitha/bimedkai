@@ -23,25 +23,21 @@ class PilotEvaluator:
         sample_size: int = 20,
         seed: int = 100,
         output_csv: str = "results/tables/pilot_summary.csv",
+        datasets: Optional[List[str]] = None,
     ) -> pd.DataFrame:
         """
         Execute 20-question pilot across all 4 methods and depths 1, 2, 3 on MedMCQA and PubMedQA.
         """
         logger.info(f"Starting Pilot Evaluation (N={sample_size}, Seed={seed})...")
 
-        # Load shared pilot samples
-        medmcqa_sample = self.dataset_loader.get_sample("medmcqa", sample_size=sample_size, seed=seed)
-        pubmedqa_sample = self.dataset_loader.get_sample("pubmedqa", sample_size=sample_size, seed=seed)
-
+        target_datasets = datasets or ["medmcqa", "pubmedqa"]
         datasets_to_test = [
-            ("medmcqa", medmcqa_sample),
-            ("pubmedqa", pubmedqa_sample),
+            (ds_name, self.dataset_loader.get_sample(ds_name, sample_size=sample_size, seed=seed))
+            for ds_name in target_datasets
         ]
 
         methods = ["flat_control", "biomedkai", "kragen", "hypergraph_rag"]
         depths = [1, 2, 3]
-
-        summary_rows = []
 
         for ds_name, sample_items in datasets_to_test:
             logger.info(f"--- Pilot Dataset: {ds_name} ({len(sample_items)} samples) ---")
@@ -65,15 +61,22 @@ class PilotEvaluator:
                         )
                         assert "total_tokens" in rec and rec["total_tokens"] > 0, "Pilot token counting failed!"
 
-                    mean_latency = (
-                        sum(r["wall_clock_time"] for r in records) / len(records) if records else 0.0
+        # Build summary from all available pilot checkpoint files for this seed
+        summary_rows = []
+        is_genuine = getattr(self.runner.llm, "is_genuine_inference", False)
+        for ds_name in ["medmcqa", "pubmedqa"]:
+            for method in methods:
+                for depth in depths:
+                    fpath = self.runner.checkpoint_manager.get_run_filepath(
+                        method, ds_name, depth, seed, is_genuine=is_genuine
                     )
-                    mean_tokens = (
-                        sum(r["total_tokens"] for r in records) / len(records) if records else 0.0
-                    )
-                    mean_retrievals = (
-                        sum(r["retrieval_calls"] for r in records) / len(records) if records else 0.0
-                    )
+                    records = self.runner.checkpoint_manager.load_records(fpath)
+                    if not records:
+                        continue
+                    correct_cnt = sum(1 for r in records if r.get("is_correct") == 1 and not r.get("error_status"))
+                    mean_latency = sum(r["wall_clock_time"] for r in records) / len(records)
+                    mean_tokens = sum(r["total_tokens"] for r in records) / len(records)
+                    mean_retrievals = sum(r["retrieval_calls"] for r in records) / len(records)
                     error_count = sum(1 for r in records if r.get("error_status"))
 
                     summary_rows.append({
@@ -82,9 +85,9 @@ class PilotEvaluator:
                         "depth": depth,
                         "seed": seed,
                         "sample_size": len(records),
-                        "correct_count": res["correct_count"],
-                        "accuracy": res["accuracy"],
-                        "error_rate": error_count / len(records) if records else 0.0,
+                        "correct_count": correct_cnt,
+                        "accuracy": correct_cnt / len(records),
+                        "error_rate": error_count / len(records),
                         "mean_latency_sec": mean_latency,
                         "mean_tokens": mean_tokens,
                         "mean_retrieval_calls": mean_retrievals,

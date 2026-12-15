@@ -22,6 +22,7 @@ def main():
     parser = argparse.ArgumentParser(description="Run 20-question pilot evaluation.")
     parser.add_argument("--sample-size", type=int, default=20, help="Questions per dataset (default: 20)")
     parser.add_argument("--seed", type=int, default=100, help="Dedicated pilot random seed (default: 100)")
+    parser.add_argument("--datasets", type=str, nargs="+", default=["medmcqa", "pubmedqa"], help="Datasets to run in pilot")
     parser.add_argument("--backend", type=str, default="transformers", choices=["transformers", "hf_endpoint", "auto", "test_only_mode"], help="Inference backend (default: transformers)")
     parser.add_argument("--endpoint-url", type=str, default=None, help="Optional hosted BioMistral endpoint URL (or set HF_INFERENCE_ENDPOINT)")
     parser.add_argument("--quantization", type=str, default="4bit", choices=["4bit", "8bit", "bf16", "fp16", "none"], help="LLM quantization (default: 4bit)")
@@ -72,7 +73,12 @@ def main():
     output_csv = "results/tables/pilot_summary.csv" if llm.is_genuine_inference else "results/test_only/tables/pilot_summary.csv"
 
     evaluator = PilotEvaluator(runner=runner, dataset_loader=dataset_loader)
-    df_pilot = evaluator.run_pilot(sample_size=args.sample_size, seed=args.seed, output_csv=output_csv)
+    df_pilot = evaluator.run_pilot(
+        sample_size=args.sample_size,
+        seed=args.seed,
+        output_csv=output_csv,
+        datasets=args.datasets,
+    )
 
     print("\n" + "=" * 70)
     print("PILOT EVALUATION SUMMARY RESULTS")
