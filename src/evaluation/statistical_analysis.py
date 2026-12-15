@@ -578,6 +578,65 @@ class ResearchStatisticalAnalyzer:
             self._save_fig("resource_comparison")
             generated.append("resource_comparison")
 
+        # Figure 11: MedMCQA vs PubMedQA Direct Comparison across Methods
+        ds_list = sorted(df_acc["dataset"].unique())
+        if len(ds_list) >= 2 and not df_ci.empty:
+            fig, ax = plt.subplots(figsize=(9, 5.2))
+            x = np.arange(len(methods))
+            w = 0.35
+            for idx, ds in enumerate(ds_list[:2]):
+                vals = []
+                for m in methods:
+                    sub = df_ci[(df_ci["dataset"] == ds) & (df_ci["method"] == m)]
+                    vals.append(float(sub["pooled_accuracy"].mean() * 100.0) if not sub.empty else 0.0)
+                n_u = int(df_ci[df_ci["dataset"] == ds]["n_unique_questions"].max()) if not df_ci[df_ci["dataset"] == ds].empty else 0
+                ax.bar(x + (idx - 0.5) * w, vals, w, label=f"{ds.upper()} (n={n_u}/depth)")
+            ax.set_ylabel("Mean Exact Match Accuracy (%)")
+            ax.set_title("MedMCQA vs PubMedQA Accuracy Across Methods (Pooled Over Depths 1-3)", fontweight="bold")
+            ax.set_xticks(x)
+            ax.set_xticklabels([m.replace("_", " ").title() for m in methods])
+            ax.grid(True, axis="y", linestyle="--", alpha=0.5)
+            ax.legend()
+            plt.tight_layout()
+            self._save_fig("medmcqa_vs_pubmedqa")
+            generated.append("medmcqa_vs_pubmedqa")
+
+        # Figure 12: Accuracy vs Inference Latency Frontier
+        plt.figure(figsize=(8, 5.5))
+        for m in methods:
+            m_acc = df_acc[df_acc["method"] == m].groupby("depth")["accuracy"].mean().to_dict()
+            m_lat = df_stats[df_stats["method"] == m].groupby("depth")["mean_latency_sec"].mean().to_dict()
+            pts = [(m_lat[d], m_acc[d] * 100.0, d) for d in [1, 2, 3] if d in m_lat and d in m_acc]
+            if pts:
+                plt.plot([p[0] for p in pts], [p[1] for p in pts], marker=markers[m], color=colors[m], label=m.replace("_", " ").title(), linewidth=2.0, markersize=8)
+                for x_p, y_p, d_v in pts:
+                    plt.annotate(f"d={d_v}", (x_p, y_p), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=8)
+        plt.title("Accuracy vs Mean Wall-Clock Latency Frontier", fontsize=12, fontweight="bold")
+        plt.xlabel("Mean Latency per Question (s)", fontsize=11)
+        plt.ylabel("Exact Match Accuracy (%)", fontsize=11)
+        plt.grid(True, linestyle="--", alpha=0.5)
+        plt.legend()
+        plt.tight_layout()
+        self._save_fig("accuracy_vs_latency")
+        generated.append("accuracy_vs_latency")
+
+        # Figure 13: Actual Genuine Evaluation Coverage per Configuration
+        cov = self.raw_df.groupby(["dataset", "method", "depth"]).size().reset_index(name="completed_evals")
+        if not cov.empty:
+            fig, ax = plt.subplots(figsize=(10, 5))
+            cov["label"] = cov.apply(lambda r: f"{r['dataset'][:3].upper()}-d{int(r['depth'])}", axis=1)
+            pivot_cov = cov.pivot_table(index="label", columns="method", values="completed_evals", fill_value=0)
+            pivot_cov = pivot_cov.reindex(columns=[m for m in methods if m in pivot_cov.columns])
+            pivot_cov.plot(kind="bar", ax=ax, color=[colors[c] for c in pivot_cov.columns])
+            ax.set_title(f"Genuine Evaluation Coverage by Dataset & Depth (Total={len(self.raw_df)} vs Planned=21,600)", fontweight="bold")
+            ax.set_ylabel("Completed Question Evaluations")
+            ax.set_xlabel("Dataset and Reasoning Depth")
+            ax.tick_params(axis="x", rotation=25)
+            ax.grid(True, axis="y", linestyle="--", alpha=0.5)
+            plt.tight_layout()
+            self._save_fig("evaluation_coverage")
+            generated.append("evaluation_coverage")
+
         return generated
 
     def run_full_analysis(self) -> Dict[str, Any]:

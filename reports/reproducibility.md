@@ -1,106 +1,70 @@
-# Reproducibility Guide and System Audit
+# Reproducibility Guide and Execution Commands
 
-This document details the exact replication protocol, deterministic seeds, directory layout, and verification commands for:
-**"Reasoning-Depth Budgets for Knowledge-Graph-Grounded Biomedical Reasoning: BiomedKAI, KRAGEN, and HyperGraphRAG Against a Matched Chain-of-Thought Control"**
-
----
-
-## 1. System Environment & Hardware Profiles
-
-### Profile A: Laboratory NVIDIA GPU Computer (Recommended for Genuine Research Sweeps)
-- **Target OS:** Ubuntu Linux (20.04/22.04 LTS) or Windows 10/11 x64
-- **GPU:** NVIDIA GPU with $\ge 8$ GB VRAM (e.g. RTX 3080/4080/4090, A100, V100, T4)
-- **CUDA:** 12.1+ / 11.8+
-- **Python:** 3.10+ (recommended 3.11)
-- **Key Libraries:** `torch>=2.4.0`, `transformers>=4.40.0`, `accelerate>=0.30.0`, `bitsandbytes>=0.43.0`, `faiss-cpu>=1.8.0`
-
-### Profile B: Local Development / CI Environment (Unit Testing & Pipeline Validation)
-- **Target OS:** Windows 11 / 10 x64 or macOS / Linux
-- **RAM:** 8.0 GB
-- **Execution:** CPU mode (`allow_test_mode=True` for automated tests)
+This guide provides exact, audited commands to reproduce environment validation, leakage checks, automated tests, the 1-hour balanced GPU execution mode, and full-scale evaluation for:
+**"Reasoning-Depth Budgets for Knowledge-Graph-Grounded Biomedical Reasoning: BiomedKAI, KRAGEN, and HyperGraphRAG Against a Matched Chain-of-Thought Control."**
 
 ---
 
-## 2. Experimental Seeds and Determinism
+## 1. Hardware & Software Profiles
 
-All sampling, partitioning, and model operations are governed by fixed seeds:
-- Seed 1: `42`
-- Seed 2: `123`
-- Seed 3: `999`
-
-Seeds are set across Python `random`, `numpy`, and `torch` via `src.shared.reproducibility.set_seed()`.
-
-Sample questions for each seed are cached in `data/processed/`:
-- `medmcqa_seed_42_size_300.json`
-- `medmcqa_seed_123_size_300.json`
-- `medmcqa_seed_999_size_300.json`
-- `pubmedqa_seed_42_size_300.json`
-- `pubmedqa_seed_123_size_300.json`
-- `pubmedqa_seed_999_size_300.json`
+- **GPU Execution Profile (Required for Genuine Inference):** NVIDIA GPU with $\ge 8\text{ GB}$ VRAM (e.g., Colab Tesla T4 `14.56 GB`, RTX 3080/4090, A100), CUDA 11.8+/12.x+, Python 3.10+, `torch>=2.4.0`, `transformers>=4.40.0`, `accelerate>=0.30.0`, `bitsandbytes>=0.43.0`, `faiss-cpu>=1.8.0`, `reportlab`.
+- **Hosted Endpoint Profile:** Dedicated `HF_INFERENCE_ENDPOINT` + `HF_TOKEN` environment variables serving exact checkpoint `BioMistral/BioMistral-7B` (`backend="hf_endpoint"`).
+- **Local CPU Profile (Tests & Auditing Only):** CPU host runs all `70` non-CUDA unit tests cleanly (`test_gpu_integration.py` requires CUDA and skips automatically on CPU).
 
 ---
 
-## 3. End-to-End Replication Workflow (CUDA GPU or Dedicated HF Inference Endpoint)
+## 2. Deterministic Seeds & Disjoint Splits (`data/processed/`)
 
-Option A (Dedicated NVIDIA GPU >= 8 GB VRAM) or Option B (Hosted `HF_INFERENCE_ENDPOINT` + `HF_TOKEN` serving `BioMistral/BioMistral-7B`):
+- **Pilot Split:** `seed=100` (`N=20`, strictly disjoint from evaluation splits).
+- **Evaluation Splits:** `seeds = {42, 123, 999}` (`N=300` cached per dataset/seed; `N=10` balanced subset uses deterministic slice of `seed=42`).
+- **Retrieval Corpus & KG Isolation:** `scripts/build_index.py` and `scripts/build_graph.py --smoke-test` ingest strictly `MedMCQA train` explanations (`0` overlap verified across `1,531` split IDs). Optional full PrimeKG integration runs with `--primekg-path data/raw/primekg.csv`.
 
+---
+
+## 3. Verified Commands
+
+### A. Local Verification, Leakage Audit & Full Unit Suite
 ```bash
-# Option A: CUDA GPU Diagnostics
-python scripts/diagnose_gpu.py
-
-# Option B (Hosted Endpoint on CPU Laptop — requires explicit endpoint URL & HF token):
-# set HF_TOKEN=hf_...          (PowerShell: $env:HF_TOKEN="hf_...")
-# set HF_INFERENCE_ENDPOINT=https://...endpoints.huggingface.cloud
-# python scripts/smoke_test_llm.py --backend hf_endpoint
-
-# 1. Verify Leakage-Free Datasets, KG & FAISS Index
 python scripts/validate_graph_and_index.py
-
-# 2. Execute Automated Test Suite (71 tests)
+python src/evaluation/validate_results.py
 python -m pytest tests/ -v
+```
+Expected local CPU outputs:
+- `validate_graph_and_index.py` $\rightarrow$ `AUDIT STATUS: ALL ARTIFACTS VERIFIED AND VALID (ZERO LEAKAGE)`
+- `validate_results.py` $\rightarrow$ `Status: NO_DATA` (when `results/raw/` contains no sweep files)
+- `pytest tests/ -v` $\rightarrow$ `70 passed, 1 skipped` (`test_gpu_integration.py` skipped without CUDA)
 
-# 3. Run 1-Question Genuine Model Smoke Tests
-python scripts/smoke_test_llm.py --backend auto
-python scripts/smoke_test_embeddings.py
-
-# 4. Run 20-Question Pilot Verification Sweep (seed=100, disjoint from eval)
-python scripts/run_pilot.py --backend auto
-
-# 5. Run Full Experimental Sweep (72 configurations: 4 methods x 2 datasets x 3 depths x 3 seeds)
-python scripts/run_experiments.py --sample-size 300 --backend auto
-
-# 6. Run Result Audit, Statistical Analysis (Holm-corrected), & 10 Publication Plots
+### B. One-Hour Balanced GPU Execution (`240` Genuine Evaluations, `~42–48` min on Tesla T4)
+Execute in Google Colab (`notebooks/run_biomedkai_gpu.ipynb`) or on a CUDA workstation:
+```bash
+python scripts/diagnose_gpu.py
+python scripts/download_datasets.py
+python scripts/build_graph.py --smoke-test
+python scripts/build_index.py --device cuda --max-docs 1000 --batch-size 16
+python scripts/validate_graph_and_index.py
+python scripts/smoke_test_llm.py --backend transformers --quantization 4bit
+python scripts/run_experiments.py --backend transformers --quantization 4bit --sample-size 10 --seeds 42
 python src/evaluation/validate_results.py
 python scripts/analyze_results.py
-
-# 7. Re-generate Final Comprehensive Research Report
 python scripts/generate_report.py
+python scripts/export_paper_pdf.py
+```
+
+### C. Batched Pilot & Full Multi-Seed Sweep (Dedicated GPU / Uninterrupted Compute)
+```bash
+# Disjoint Pilot batched by dataset (~38 min each on T4)
+python scripts/run_pilot.py --backend transformers --quantization 4bit --seed 100 --sample-size 20 --datasets medmcqa
+python scripts/run_pilot.py --backend transformers --quantization 4bit --seed 100 --sample-size 20 --datasets pubmedqa
+
+# Full 72-configuration sweep (resumable per-question JSONL checkpoints)
+python scripts/run_experiments.py --backend transformers --quantization 4bit --sample-size 300 --seeds 42 123 999
 ```
 
 ---
 
-## 4. Result Artifact Schema & Directory Separation
+## 4. Result Isolation & PDF Compilation
 
-- **Genuine GPU Research Runs:** Stored atomically in `results/raw/*.jsonl`.
-- **Pipeline-Validation / CPU Test-Only Runs:** Strictly isolated into `results/test_only/raw/*.jsonl`.
-- **Derived CSV Tables:** Saved in `results/tables/*.csv` (or `results/test_only/tables/*.csv`).
-- **Publication Figures:** Saved in `results/figures/*.png` and `results/figures/*.pdf`.
-- **Per-Question Record Schema:**
-  - `question_id`: Unique question identifier.
-  - `dataset`: `medmcqa` or `pubmedqa`.
-  - `method`: `biomedkai`, `kragen`, `hypergraph_rag`, or `flat_control`.
-  - `depth`: `1`, `2`, or `3`.
-  - `seed`: Random seed integer (`42`, `123`, `999`).
-  - `predicted_answer`: Extracted model answer.
-  - `reference_answer`: Ground truth label.
-  - `is_correct`: `1` if exact match, else `0`.
-  - `prompt_tokens`: Exact prompt token count via official BioMistral tokenizer.
-  - `completion_tokens`: Exact generated token count.
-  - `total_tokens`: Sum of prompt and completion tokens.
-  - `llm_calls`: Number of actual LLM generation calls.
-  - `retrieval_calls`: Number of vector store searches.
-  - `reasoning_iterations`: Number of reasoning loops executed.
-  - `wall_clock_time`: Elapsed seconds.
-  - `peak_gpu_memory_mb`: Peak VRAM allocated during generation (MB).
-  - `is_genuine_inference`: Boolean confirming genuine model weights were executed.
-  - `model_backend`: `transformers` or `test_only_mode`.
+- **Genuine Evaluation Logs:** `results/raw/{method}_{dataset}_depth{depth}_seed{seed}.jsonl`
+- **Genuine Pilot Logs:** `results/pilot/{method}_{dataset}_depth{depth}_seed{seed}.jsonl`
+- **Quarantined Legacy CPU Simulations:** `results/test_only/` (never read by `validate_results.py` or `analyze_results.py`)
+- **PDF Manuscript Export:** `python scripts/export_paper_pdf.py` compiles `reports/research_paper.md` (with genuine PNG plots when present) into `reports/research_paper.pdf`.

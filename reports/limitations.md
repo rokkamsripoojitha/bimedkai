@@ -1,36 +1,36 @@
-# Research Limitations, Threats to Validity, and Hardware Integrity
+# Threats to Validity, Limitations, and Hardware Blocker Audit
 
-This document records all methodological, technical, and computational limitations of the study in accordance with open-science and research integrity standards.
-
----
-
-## 1. Hardware, Execution Environment, and Inference Integrity
-- **Local Development Environment:** Windows x64 with 8.0 GB RAM and CPU execution (`torch.cuda.is_available() == False`).
-  - Full unquantized weights of `BioMistral/BioMistral-7B` require $\ge 14.5$ GB of RAM in FP16 or $\ge 29$ GB in FP32. Instantiating weights directly in CPU memory on an 8 GB host machine would trigger operating system memory crashes.
-  - On this development host, the official `BioMistral/BioMistral-7B` tokenizer and `NeuML/biomedbert-base-embeddings` are loaded and executed for 100% genuine token counting and vector embeddings. Pipeline validation runs were conducted in an explicitly flagged test mode (`backend="test_only_mode"`, `is_genuine_inference=False`).
-  - All test-mode outputs are strictly isolated into `results/test_only/raw/` and `results/test_only/tables/` to prevent contamination of genuine research directories.
-- **Laboratory GPU Environment Requirements:**
-  - Genuine LLM generation requires an NVIDIA GPU with $\ge 8$ GB VRAM using 4-bit NF4 quantization via `bitsandbytes`, or $\ge 16$ GB VRAM for unquantized FP16/BF16 inference.
-  - The codebase enforces fail-loud semantics (`allow_test_mode=False` by default in experiment scripts): if genuine inference cannot be executed on the target device, execution halts immediately with actionable diagnostics rather than silently substituting fake outputs.
-- **Threat to Validity:** 4-bit NF4 quantization introduces minor numerical precision divergence relative to full-precision FP32/BF16 backbones. While literature shows $< 1\%$ accuracy delta for 4-bit NF4 Mistral architectures, empirical results should report the exact quantization mode utilized.
+This document records all verified methodological, infrastructure, data, and compute limitations for the BiomedKAI reasoning-depth study.
 
 ---
 
-## 2. Knowledge Graph Coverage & Source Provenance
-- **Full PrimeKG Integration:** The pipeline supports the Harvard Dataverse **Precision Medicine Knowledge Graph (PrimeKG)** (`data/raw/primekg.csv`), containing 129,375 nodes and 4,050,249 edges across 10 biological scales.
-- **Smoke-Test Fallback:** For lightweight local testing and CI environments, a synthetic multi-scale clinical knowledge graph is generated via `scripts/build_graph.py --smoke-test`.
-- **Coverage Limitation:** While PrimeKG covers comprehensive disease-drug-gene relationships, newly approved pharmaceuticals or ultra-specialized surgical techniques published after PrimeKG's release may lack direct relational links.
+## 1. Hardware, Inference Quota, and Execution Blockers
+
+- **Local CPU Development Host:** Windows 10 x64 with `7.69 GB` physical RAM and no CUDA GPU (`torch.cuda.is_available() == False`). Unquantized `BioMistral/BioMistral-7B` weights require `13.49 GB` (`pytorch_model.bin`, `~14.5 GB` FP16 / `~29 GB` FP32), exceeding physical RAM. All unit tests running on the CPU host use `allow_test_mode=True` strictly within temporary directories (`test_end_to_end.py` isolated to `tmp_path`).
+- **Absence of Free Serverless Inference Providers:** Online verification via `HfApi().model_info('BioMistral/BioMistral-7B')` confirmed `Inference: None` / `Provider Mapping: []`, and OpenRouter returned `[]` for `BioMistral-7B`. No hosted endpoint (`HF_INFERENCE_ENDPOINT`) is active without user-provisioned paid compute.
+- **Google Colab Free-Tier Limits Observed Live:**
+  - Genuine 4-bit NF4 inference was verified on Colab `Tesla T4` (`14.56 GB` VRAM, `4119.6 MB` peak allocated, `1.114s` smoke test, `test_gpu_integration.py` PASSED).
+  - However, free Colab runtimes enforce ~90-minute maximum/inactivity cutoffs—disconnecting the ephemeral VM at `23/24` pilot configurations (`~79m` pilot execution) before archive creation.
+  - Subsequent reconnection attempts encountered Colab free-tier GPU usage limits (`"Cannot connect to GPU backend — You cannot currently connect to a GPU due to usage limits in Colab"`) and human-verification (reCAPTCHA) challenges, which are strictly never bypassed.
+- **Quantization Threat to Validity:** 4-bit NF4 quantization (`bitsandbytes`) introduces minor numerical precision differences relative to unquantized FP16/BF16 inference, though all four compared methods share identical quantized weights.
 
 ---
 
-## 3. Matched-Budget Reasoning Protocol Fidelity
-- **Strict Depth Budgeting:** All four methods (BiomedKAI, KRAGEN, HyperGraphRAG, Flat Control) are evaluated at matched reasoning depths $d \in \{1, 2, 3\}$.
-- **Control Isolation:** The Flat Chain-of-Thought Control baseline is strictly isolated from knowledge graph structures, hyperedges, and graph decomposition logic. It uses identical sequential retrieve-and-reason iteration counts.
-- **Token Budget Ceiling:** Evidence blocks are strictly constrained to 2,048 tokens (`max_tokens=2048`) with boundary-safe truncation and prompt safety checks (3,840-token limit), preventing context overflow on the 4,096-token BioMistral-7B backbone.
+## 2. Knowledge Graph Provenance and Coverage
+
+- **PrimeKG Absence on Current Host:** The pipeline fully implements and unit-tests (`tests/test_primekg_loader.py`) streaming ingestion of Harvard Dataverse **PrimeKG** (`129,375` nodes, `4,050,249` edges; Chandak et al., 2023) when placed at `data/raw/primekg.csv`. Because `primekg.csv` is not present locally, verified graph runs rely on the leakage-free `MedMCQA train` co-occurrence graph (`546` nodes, `294` edges, `60` hyperedges).
+- **Structural Implications:** A `546`-node domain graph under-represents multi-hop relational coverage compared to full PrimeKG (`129K+` nodes), creating a concrete threat to external validity for graph-traversal advantage until full `primekg.csv` is mounted.
 
 ---
 
-## 4. Dataset Preprocessing & Loading Variations
-- **PubMedQA Loading Script:** In recent releases of Hugging Face `datasets` ($\ge 3.0$), legacy loading scripts are blocked by `trust_remote_code=True`. We utilize the official Parquet-based distribution `qiaojin/PubMedQA` (`pqa_labeled`), ensuring stable, schema-verified execution without external scripts.
-- **MedMCQA Split Selection:** We evaluated on the official `validation` split (4,183 samples) rather than the test split to prevent test-label contamination and ensure reference answer availability for scoring.
-- **Corpus Fingerprinting:** The FAISS vector store incorporates a SHA-256 corpus fingerprint, ensuring the retrieval index cannot be stale or out of sync with reference documents.
+## 3. Sample Size and Statistical Power Under a 1-Hour Budget
+
+- Full planned study scope (`21,600` evaluations across `3` seeds $\times$ `300` questions) requires `~60–65` continuous T4 GPU hours (`~10.3s/eval` average across Depths 1–3).
+- Under a strict 60-minute GPU limit, the largest balanced single-session target is `N=10` paired questions across both datasets, 4 methods, and 3 depths (`240` genuine evaluations on `seed=42`, `~42m`). At `N=10`, Wilson 95% confidence intervals are wide ($\pm 25\text{--}30$ percentage points), and McNemar tests possess limited power to detect modest accuracy deltas ($<20$ pp), requiring explicit labeling as **exploratory / resource-bounded** findings rather than definitive confirmatory evidence.
+
+---
+
+## 4. Dataset Splits and Metric Boundaries
+
+- **MedMCQA Test Labels Unavailable:** Evaluation uses the official labeled `validation` split (`4,183` items) with `train` (`182,822` items) reserved exclusively for leakage-free retrieval indexing (`0` overlap verified across `1,531` split IDs).
+- **Regex Answer Extraction Sensitivity:** Exact-match scoring parses `Answer: [A/B/C/D]` or `Answer: [yes/no/maybe]` (with strict fallback patterns). Malformed or truncated completions that omit the answer tag before hitting `max_new_tokens=256` are logged transparently (`predicted_answer=None`) rather than guessed.

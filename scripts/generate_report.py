@@ -1,8 +1,11 @@
 """Generate research report (reports/experiment_report.md) strictly from validated empirical data."""
 
 import os
+import sys
 import json
 import pandas as pd
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
 def generate_experiment_report(
@@ -144,6 +147,7 @@ This study evaluates whether knowledge-graph-grounded biomedical RAG methods (**
 
 ## 4. Audit & Verification Artifacts
 
+- **Complete Research Paper:** [`reports/research_paper.md`](research_paper.md) ([PDF](research_paper.pdf))
 - **Independent Code Audit:** [`reports/code_audit.md`](code_audit.md)
 - **Methodology & Literature Fidelity:** [`reports/methodology.md`](methodology.md)
 - **Limitations & Threats to Validity:** [`reports/limitations.md`](limitations.md)
@@ -153,6 +157,64 @@ This study evaluates whether knowledge-graph-grounded biomedical RAG methods (**
     with open(report_path, "w", encoding="utf-8") as f:
         f.write("".join(sections))
     print(f"Research report generated at {report_path} (Genuine records: {genuine_n})")
+
+    # If genuine records exist, also refresh reports/results.md and reports/research_paper.md + PDF
+    if genuine_n > 0 and not df_ci.empty:
+        results_md_path = os.path.join(os.path.dirname(report_path), "results.md")
+        emp_body = "".join(sections[2:-1])
+        fig_blocks = ["\n### 3.5 Generated Publication Figures\n\n"]
+        for fname in sorted(os.listdir(figures_dir)) if os.path.exists(figures_dir) else []:
+            if fname.endswith(".png"):
+                cap = fname.replace(".png", "").replace("_", " ").title()
+                fig_blocks.append(f"![{cap}](../results/figures/{fname})\n\n")
+        results_full = (
+            f"# Genuine BioMistral-7B Experimental Results\n\n"
+            f"**Status:** {status_str}\n\n"
+            f"**Verified Genuine Evaluations:** {genuine_n} / 21,600 planned\n\n---\n\n"
+            + emp_body
+            + "".join(fig_blocks)
+        )
+        with open(results_md_path, "w", encoding="utf-8") as f:
+            f.write(results_full)
+
+        paper_path = os.path.join(os.path.dirname(report_path), "research_paper.md")
+        if os.path.exists(paper_path):
+            with open(paper_path, "r", encoding="utf-8") as f:
+                paper_txt = f.read()
+            import re
+            emp_body = "".join(sections[2:-1])
+            replacement = (
+                "## 7. Genuine Experimental Results and Execution Accounting\n\n"
+                f"**Verified Genuine Evaluations Completed:** {genuine_n} / 21,600 planned (`{status_str}`).\n\n"
+                + emp_body
+                + "".join(fig_blocks)
+                + "\n---\n\n## 8."
+            )
+            paper_txt = re.sub(
+                r"## 7\. Genuine Experimental Results and Execution Accounting.*?## 8\.",
+                replacement,
+                paper_txt,
+                flags=re.DOTALL,
+            )
+            paper_txt = re.sub(
+                r"\*\*Execution Status:\*\*[^\n]*",
+                f"**Execution Status:** {status_str} (`results/raw/` = {genuine_n} genuine records)",
+                paper_txt,
+                count=1,
+            )
+            with open(paper_path, "w", encoding="utf-8") as f:
+                f.write(paper_txt)
+            print(f"Updated genuine results inside {results_md_path} and {paper_path}")
+
+    try:
+        from scripts.export_paper_pdf import export_markdown_to_pdf
+        pdf_out = os.path.join(os.path.dirname(report_path), "research_paper.pdf")
+        paper_in = os.path.join(os.path.dirname(report_path), "research_paper.md")
+        if os.path.exists(paper_in):
+            export_markdown_to_pdf(paper_in, pdf_out)
+            print(f"Exported PDF manuscript: {pdf_out}")
+    except Exception as e:
+        print(f"PDF export skipped: {e}")
 
 
 if __name__ == "__main__":

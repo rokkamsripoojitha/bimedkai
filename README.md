@@ -285,12 +285,11 @@ python scripts/generate_report.py
 
 ## 7. Key Experimental Deliverables
 
-- **Comprehensive Report:** [`reports/experiment_report.md`](reports/experiment_report.md)
-- **Methodological Fidelity:** [`reports/methodology.md`](reports/methodology.md)
-- **Limitations & Threats to Validity:** [`reports/limitations.md`](reports/limitations.md)
-- **Reproducibility Guide:** [`reports/reproducibility.md`](reports/reproducibility.md)
+- **Complete Research Paper (Markdown & PDF):** [`reports/research_paper.md`](reports/research_paper.md) | [`reports/research_paper.pdf`](reports/research_paper.pdf)
+- **Paper Sections:** [`reports/abstract.md`](reports/abstract.md), [`reports/methodology.md`](reports/methodology.md), [`reports/results.md`](reports/results.md), [`reports/discussion.md`](reports/discussion.md), [`reports/limitations.md`](reports/limitations.md), [`reports/reproducibility.md`](reports/reproducibility.md)
+- **Comprehensive Run Report:** [`reports/experiment_report.md`](reports/experiment_report.md)
 - **Statistical Tables:** `results/tables/*.csv` (Genuine GPU) and `results/test_only/tables/*.csv` (CPU validation)
-- **Publication Figures:** `results/figures/*.png` and `results/figures/*.pdf`
+- **Publication Figures:** `results/figures/*.png` and `results/figures/*.pdf` (13 plots including MedMCQA vs PubMedQA, accuracy vs latency, and evaluation coverage)
 
 ---
 

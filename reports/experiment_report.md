@@ -51,6 +51,7 @@ All placeholder/heuristic outputs (`test_only_mode`) are quarantined in `results
 
 ## 4. Audit & Verification Artifacts
 
+- **Complete Research Paper:** [`reports/research_paper.md`](research_paper.md) ([PDF](research_paper.pdf))
 - **Independent Code Audit:** [`reports/code_audit.md`](code_audit.md)
 - **Methodology & Literature Fidelity:** [`reports/methodology.md`](methodology.md)
 - **Limitations & Threats to Validity:** [`reports/limitations.md`](limitations.md)
