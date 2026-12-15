@@ -1,8 +1,8 @@
 {
-  "raw_dir": "results/raw",
-  "total_files": 0,
-  "total_records_checked": 0,
-  "valid_records": 0,
+  "raw_dir": "C:\\Users\\Rokkam Sri Poojitha\\AppData\\Local\\Temp\\pytest-of-Rokkam Sri Poojitha\\pytest-41\\test_full_pipeline_flow0\\raw",
+  "total_files": 1,
+  "total_records_checked": 1,
+  "valid_records": 1,
   "failed_records": 0,
   "invalid_prediction_records": 0,
   "duplicate_records": 0,
@@ -10,7 +10,18 @@
   "corrupt_records": 0,
   "depth_budget_violations": 0,
   "genuine_inference_records": 0,
-  "test_only_records": 0,
-  "file_summaries": [],
-  "overall_status": "NO_DATA"
+  "test_only_records": 1,
+  "file_summaries": [
+    {
+      "filename": "biomedkai_medmcqa_depth1_seed42.jsonl",
+      "valid_records": 1,
+      "failed_records": 0,
+      "unique_questions": 1,
+      "duplicates": 0,
+      "cross_file_duplicates": 0,
+      "corrupt": 0,
+      "depth_violations": 0
+    }
+  ],
+  "overall_status": "PASSED"
 }

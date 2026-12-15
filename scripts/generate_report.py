@@ -83,8 +83,15 @@ This study evaluates whether knowledge-graph-grounded biomedical RAG methods (**
     sections.append("## 3. Empirical Results (Genuine Runs Only)\n\n")
     if genuine_n == 0 or df_ci.empty:
         sections.append(
-            "**Status: Pending.** No genuine `BioMistral-7B` evaluation records exist in `results/raw/` yet.\n"
+            "**Status: Pending Full Sweep (Genuine BioMistral-7B Smoke Test & GPU Integration Verified).** "
+            "No complete genuine `BioMistral-7B` sweep records are committed in `results/raw/` yet.\n"
             "All placeholder/heuristic outputs (`test_only_mode`) are quarantined in `results/test_only/` and excluded from scientific claims.\n\n"
+            "### 3.1 Live GPU Verification & Measured Throughput (Google Colab Tesla T4)\n\n"
+            "- **Hardware Verified:** NVIDIA `Tesla T4` (`14.56 GB` VRAM, SM 7.5 Turing).\n"
+            "- **Model Verified:** `BioMistral/BioMistral-7B` (HF revision `9a11e1ffa817c211cbb52ee1fb312dc6b61b40a5`, 4-bit NF4 via `bitsandbytes`, `float16` compute dtype).\n"
+            "- **Smoke Test (`scripts/smoke_test_llm.py`):** `4119.6 MB` peak VRAM, `1.114s` latency, `243` prompt / `4` completion tokens, `Extracted Answer: [B] (Reference: [B]) -> Match: True`.\n"
+            "- **GPU Integration Test (`tests/test_gpu_integration.py`):** `1 passed in 76.71s`.\n"
+            "- **Pilot Timing & External Compute Blocker:** Disjoint pilot (`seed=100`, `N=20`, 480 evaluations) completed 23/24 configurations in ~79 minutes (~10.3s/eval across Depths 1–3) before Colab's ~90-minute runtime limit disconnected the VM prior to zipping; subsequent reconnection hit Google Colab free GPU usage limits. Full 72-configuration sweep execution requires dedicated/uninterrupted GPU quota or a hosted `HF_INFERENCE_ENDPOINT`.\n\n"
         )
     else:
         sections.append("### 3.1 Pooled Accuracy & 95% Wilson Confidence Intervals\n\n")

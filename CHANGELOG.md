@@ -4,6 +4,14 @@ All notable technical changes, methodological audits, and experimental safeguard
 
 ---
 
+## [2.1.1] - Colab T4 GPU Verification, Chat Template Fix & Pilot Batching
+
+- **Mistral Instruct Template & T4 Precision (`src/shared/llm.py`):** Applied `tokenizer.apply_chat_template(..., tokenize=False, add_generation_prompt=True)` (`<s>[INST] ... [/INST]`) with `add_special_tokens=False` to fix instruction-following on `BioMistral/BioMistral-7B`; switched Turing GPUs (SM < 8.0, including Tesla T4 SM 7.5) from emulated `bfloat16` to native `float16` 4-bit NF4 compute dtype (`1.111–1.114s` smoke-test latency vs `13.275s` previously, `4119.6 MB` peak VRAM, `Match: True`), and fixed `_commit_hash` revision capture on fresh HF caches (`9a11e1ffa817c211cbb52ee1fb312dc6b61b40a5`).
+- **Pilot Isolation & Batching (`scripts/run_pilot.py`, `src/evaluation/pilot.py`):** Isolated pilot checkpoints (`seed=100`) to `results/pilot/` and added `--datasets` batching so each dataset finishes within ~40-minute Colab GPU windows.
+- **Colab GPU Verification & Observed Quota Blocker:** Verified genuine 4-bit NF4 `BioMistral/BioMistral-7B` smoke test + `tests/test_gpu_integration.py` PASSED on Google Colab `Tesla T4` (`14.56 GB` VRAM). Pilot reached 23/24 configurations (~79 min) before Colab's ~90-minute session limit disconnected the runtime and subsequently hit free Colab GPU quota limits.
+
+---
+
 ## [2.1.0] - Zero-Leakage Audit, Method Fairness, Validator Fix & Hosted/Colab GPU Support
 
 ### 1. Zero-Leakage Dataset & Retrieval Pipeline (`scripts/download_datasets.py`, `scripts/build_index.py`, `scripts/build_graph.py`)
