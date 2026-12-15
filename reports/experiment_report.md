@@ -4,7 +4,7 @@
 
 **Status:** PENDING GENUINE BIOMISTRAL-7B EXECUTION (Code Audit, Leakage Fixes, & CPU Verification Complete)
 
-**Total Verified Records in `results/raw/`:** 1 (Genuine BioMistral-7B: 0)
+**Total Verified Records in `results/raw/`:** 0 (Genuine BioMistral-7B: 0)
 
 ---
 

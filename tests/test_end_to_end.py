@@ -65,7 +65,10 @@ class TestEndToEndPipeline:
         assert res["total_questions"] >= 1
 
         # 3. Validation Audit on sandboxed raw output
-        audit = validate_results_directory(raw_dir=raw_test_dir)
+        audit = validate_results_directory(
+            raw_dir=raw_test_dir,
+            audit_output_path=str(tmp_path / "validation_audit.json"),
+        )
         assert audit["depth_budget_violations"] == 0
 
         # 4. Statistical Analysis on sandboxed raw output
